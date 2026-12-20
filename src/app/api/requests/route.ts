@@ -10,6 +10,10 @@ import {
 } from '@/lib/storage';
 import { generateTrackingToken, hashTrackingToken } from '@/lib/tracking';
 import { getUploadSessionHash } from '@/lib/uploadSession';
+import {
+  createAdminNotification,
+  enqueueNotification,
+} from '@/lib/email/outbox';
 import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
@@ -145,6 +149,29 @@ export async function POST(req: NextRequest) {
         preferredContact,
       },
     }, getUploadSessionHash(req));
+
+    await Promise.all([
+      enqueueNotification({
+        idempotencyKey: `req-received:${saved.id}`,
+        eventType: 'CUSTOMIZATION_RECEIVED',
+        recipientEmail: email,
+        entityType: 'request',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+        templateData: {
+          customerName: fullName,
+          statusLabel: 'Submitted',
+        },
+      }),
+      createAdminNotification({
+        kind: 'new_request',
+        title: `New creation request ${saved.referenceNumber}`,
+        message: `${fullName} requested a custom ${productType}.`,
+        entityType: 'request',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+      }),
+    ]);
 
     return NextResponse.json(
       {

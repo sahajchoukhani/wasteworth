@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthenticatedAdminIdentity } from '@/lib/adminAuth';
 import { recordAdminAuditLog } from '@/lib/adminAudit';
+import { enqueueNotification } from '@/lib/email/outbox';
 import { SupabaseConfigError } from '@/lib/env';
 import {
   calculateQuotationPaise,
@@ -161,6 +162,27 @@ export async function POST(req: NextRequest) {
         ? body.validUntil
         : null;
 
+    // Version quotations and supersede prior active quotation for the same parent
+    let nextVersion = 1;
+    const parentCol = requestId ? 'request_id' : 'decor_enquiry_id';
+    const parentVal = requestId || decorEnquiryId;
+    const { data: priorQuotes } = await sb
+      .from('quotations')
+      .select('id, version, status')
+      .eq(parentCol, parentVal)
+      .order('version', { ascending: false })
+      .limit(5);
+
+    const isUpdate = Boolean(priorQuotes && priorQuotes.length > 0);
+    if (isUpdate && priorQuotes) {
+      nextVersion = Number(priorQuotes[0].version || 1) + 1;
+      await sb
+        .from('quotations')
+        .update({ status: 'SUPERSEDED' })
+        .eq(parentCol, parentVal)
+        .eq('status', 'ACTIVE');
+    }
+
     const { data, error } = await sb
       .from('quotations')
       .insert({
@@ -178,6 +200,8 @@ export async function POST(req: NextRequest) {
         internal_notes: sanitizeText(body.internalNotes, 800),
         created_by_user_id: admin.userId,
         created_by_email: admin.email,
+        version: nextVersion,
+        status: 'ACTIVE',
       })
       .select('*')
       .single();
@@ -196,6 +220,8 @@ export async function POST(req: NextRequest) {
     }
 
     let entityRef = '';
+    let recipientEmail = '';
+    let recipientName = '';
     if (requestId) {
       const finalInr = paiseToInr(calc.finalTotalPaise);
       const patch: Record<string, unknown> = { final_quoted_price: finalInr };
@@ -204,9 +230,11 @@ export async function POST(req: NextRequest) {
         .from('customization_requests')
         .update(patch)
         .eq('id', requestId)
-        .select('reference_number')
+        .select('reference_number, email, customer_name')
         .maybeSingle();
       entityRef = String(reqRow?.reference_number || requestId);
+      recipientEmail = String(reqRow?.email || '');
+      recipientName = String(reqRow?.customer_name || '');
     } else if (decorEnquiryId) {
       const patch: Record<string, unknown> = {};
       if (body.markQuoted !== false) patch.status = 'QUOTED';
@@ -214,9 +242,29 @@ export async function POST(req: NextRequest) {
         .from('decor_enquiries')
         .update(patch)
         .eq('id', decorEnquiryId)
-        .select('reference_number')
+        .select('reference_number, email, customer_name')
         .maybeSingle();
       entityRef = String(decRow?.reference_number || decorEnquiryId);
+      recipientEmail = String(decRow?.email || '');
+      recipientName = String(decRow?.customer_name || '');
+    }
+
+    if (recipientEmail) {
+      await enqueueNotification({
+        idempotencyKey: `quote-v${nextVersion}:${data.id}`,
+        eventType: isUpdate ? 'QUOTATION_UPDATED' : 'QUOTATION_PREPARED',
+        recipientEmail,
+        entityType: 'quotation',
+        entityId: String(data.id),
+        entityRef,
+        templateData: {
+          customerName: recipientName,
+          statusLabel: 'Quoted',
+          quotedTotalInr: paiseToInr(calc.finalTotalPaise),
+          validUntil,
+          customerNote: sanitizeText(body.customerNotes, 500),
+        },
+      });
     }
 
     await recordAdminAuditLog({
