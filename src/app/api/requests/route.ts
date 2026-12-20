@@ -3,6 +3,7 @@ import { isAdminAuthenticated } from '@/lib/adminAuth';
 import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit, isValidEmail, sanitizeText } from '@/lib/rateLimit';
 import {
+  AssetOwnershipError,
   getBackendMode,
   listCustomRequestsWithSignedUrls,
   saveCustomRequest,
@@ -25,6 +26,9 @@ export async function GET() {
       backendMode: getBackendMode(),
     });
   } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     if (err instanceof SupabaseConfigError) {
       console.error('[api/requests GET] config error:', err.message);
       return NextResponse.json({ error: err.message }, { status: 503 });
@@ -152,6 +156,9 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
   } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     if (err instanceof SupabaseConfigError) {
       console.error('[api/requests POST] config error:', err.message);
       return NextResponse.json(

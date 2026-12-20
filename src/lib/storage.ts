@@ -375,9 +375,22 @@ export async function verifyUploadedObjectMagicBytes(
   const detectedMime = detectImageMimeType(headerBuf);
 
   if (!detectedMime || (expectedMime && detectedMime !== expectedMime)) {
-    // Delete invalid or spoofed object immediately
-    await sb.storage.from(bucket).remove([storagePath]);
-    await sb.from('uploaded_assets').delete().eq('storage_path', storagePath);
+    // Only delete unattached objects so verification can never affect an existing submission
+    const { data: asset } = await sb
+      .from('uploaded_assets')
+      .select('id, request_id, decor_enquiry_id')
+      .eq('storage_path', storagePath)
+      .maybeSingle();
+
+    if (!asset || (!asset.request_id && !asset.decor_enquiry_id)) {
+      await sb.storage.from(bucket).remove([storagePath]);
+      await sb
+        .from('uploaded_assets')
+        .delete()
+        .eq('storage_path', storagePath)
+        .is('request_id', null)
+        .is('decor_enquiry_id', null);
+    }
     return {
       verified: false,
       error:
@@ -394,9 +407,67 @@ export async function verifyUploadedObjectMagicBytes(
   return { verified: true, mimeType: detectedMime, publicUrl };
 }
 
+export class AssetOwnershipError extends Error {
+  status: number;
+  constructor(message: string, status = 409) {
+    super(message);
+    this.name = 'AssetOwnershipError';
+    this.status = status;
+  }
+}
+
+async function assertClaimablePrivateAssets(
+  sb: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  rawPaths: string[]
+): Promise<string[]> {
+  const uniquePaths = Array.from(new Set(rawPaths.filter(isSafeStoragePath)));
+  if (uniquePaths.length === 0) return [];
+
+  const { data: rows, error } = await sb
+    .from('uploaded_assets')
+    .select('storage_path, bucket_id, folder, request_id, decor_enquiry_id')
+    .in('storage_path', uniquePaths);
+
+  if (error) {
+    throw new Error(`Could not verify uploaded assets: ${error.message}`);
+  }
+
+  const byPath = new Map(
+    (rows || []).map((r) => [String(r.storage_path), r])
+  );
+
+  for (const p of uniquePaths) {
+    const row = byPath.get(p);
+    if (!row) {
+      throw new AssetOwnershipError(
+        'One or more uploaded files could not be verified. Please re-upload and try again.',
+        400
+      );
+    }
+    if (row.bucket_id !== PRIVATE_BUCKET || row.folder === 'products') {
+      throw new AssetOwnershipError(
+        'Invalid asset bucket referenced in submission.',
+        400
+      );
+    }
+    if (row.request_id || row.decor_enquiry_id) {
+      throw new AssetOwnershipError(
+        'An uploaded file is already attached to another submission.',
+        409
+      );
+    }
+  }
+
+  return uniquePaths;
+}
+
 export async function cleanupAbandonedUploads(
   olderThanHours = 24
-): Promise<{ deletedCount: number; deletedPaths: string[] }> {
+): Promise<{
+  deletedCount: number;
+  deletedPaths: string[];
+  skippedReferencedCount: number;
+}> {
   const sb = getSupabaseAdmin();
   if (!sb) {
     throw new Error('Supabase Storage is required for abandoned upload cleanup.');
@@ -415,16 +486,68 @@ export async function cleanupAbandonedUploads(
 
   if (error) throw new Error(error.message);
   if (!staleRows || staleRows.length === 0) {
-    return { deletedCount: 0, deletedPaths: [] };
+    return { deletedCount: 0, deletedPaths: [], skippedReferencedCount: 0 };
   }
 
-  const paths = staleRows.map((r) => r.storage_path as string);
-  const ids = staleRows.map((r) => r.id as string);
+  // Cross-check live request and enquiry references so cleanup never deletes an active asset
+  const [reqRes, decorRes] = await Promise.all([
+    sb
+      .from('customization_requests')
+      .select('uploaded_image_paths, reference_image_paths, logo_path'),
+    sb.from('decor_enquiries').select('logo_path'),
+  ]);
 
-  await sb.storage.from(PRIVATE_BUCKET).remove(paths);
-  await sb.from('uploaded_assets').delete().in('id', ids);
+  if (reqRes.error) {
+    throw new Error(`Cleanup reference check failed: ${reqRes.error.message}`);
+  }
+  if (decorRes.error) {
+    throw new Error(`Cleanup reference check failed: ${decorRes.error.message}`);
+  }
 
-  return { deletedCount: paths.length, deletedPaths: paths };
+  const referencedPaths = new Set<string>();
+  for (const r of reqRes.data || []) {
+    if (Array.isArray(r.uploaded_image_paths)) {
+      for (const p of r.uploaded_image_paths) referencedPaths.add(String(p));
+    }
+    if (Array.isArray(r.reference_image_paths)) {
+      for (const p of r.reference_image_paths) referencedPaths.add(String(p));
+    }
+    if (r.logo_path) referencedPaths.add(String(r.logo_path));
+  }
+  for (const d of decorRes.data || []) {
+    if (d.logo_path) referencedPaths.add(String(d.logo_path));
+  }
+
+  const safeToDelete = staleRows.filter(
+    (r) => !referencedPaths.has(String(r.storage_path))
+  );
+  const skippedReferencedCount = staleRows.length - safeToDelete.length;
+
+  if (safeToDelete.length === 0) {
+    return { deletedCount: 0, deletedPaths: [], skippedReferencedCount };
+  }
+
+  const paths = safeToDelete.map((r) => r.storage_path as string);
+  const ids = safeToDelete.map((r) => r.id as string);
+
+  const { error: removeErr } = await sb.storage
+    .from(PRIVATE_BUCKET)
+    .remove(paths);
+  if (removeErr) {
+    throw new Error(`Failed to remove abandoned storage objects: ${removeErr.message}`);
+  }
+
+  const { error: delErr } = await sb
+    .from('uploaded_assets')
+    .delete()
+    .in('id', ids)
+    .is('request_id', null)
+    .is('decor_enquiry_id', null);
+  if (delErr) {
+    throw new Error(`Failed to remove abandoned asset metadata: ${delErr.message}`);
+  }
+
+  return { deletedCount: paths.length, deletedPaths: paths, skippedReferencedCount };
 }
 
 export async function createSignedAdminUrl(
@@ -589,6 +712,13 @@ export async function saveCustomRequest(
       }
     }
 
+    // Verify all referenced private assets exist and are not already attached to another record
+    const pathsToLink = await assertClaimablePrivateAssets(sb, [
+      ...safePaths,
+      ...safeRefPaths,
+      ...(safeLogoPath ? [safeLogoPath] : []),
+    ]);
+
     const { data, error } = await sb
       .from('customization_requests')
       .insert({
@@ -620,17 +750,32 @@ export async function saveCustomRequest(
       .single();
     if (error) throw new Error(error.message);
 
-    // Link all uploaded assets (materials + references + logo) to the created request
-    const pathsToLink = [
-      ...safePaths,
-      ...safeRefPaths,
-      ...(safeLogoPath ? [safeLogoPath] : []),
-    ];
+    // Atomically claim and link uploaded assets to this request; rollback row if any claim fails
     if (pathsToLink.length > 0) {
-      await sb
+      const { data: linkedRows, error: linkErr } = await sb
         .from('uploaded_assets')
         .update({ request_id: data.id })
-        .in('storage_path', pathsToLink);
+        .in('storage_path', pathsToLink)
+        .eq('bucket_id', PRIVATE_BUCKET)
+        .neq('folder', 'products')
+        .is('request_id', null)
+        .is('decor_enquiry_id', null)
+        .select('storage_path');
+
+      if (linkErr || (linkedRows?.length ?? 0) !== pathsToLink.length) {
+        await sb
+          .from('uploaded_assets')
+          .update({ request_id: null })
+          .eq('request_id', data.id);
+        await sb.from('customization_requests').delete().eq('id', data.id);
+        if (linkErr) {
+          throw new Error(`Failed to attach uploaded files: ${linkErr.message}`);
+        }
+        throw new AssetOwnershipError(
+          'An uploaded file was already attached to another submission.',
+          409
+        );
+      }
     }
 
     return {
@@ -949,6 +1094,10 @@ export async function saveDecorEnquiry(
       ? payload.logoPath
       : null;
 
+    if (safeLogoPath) {
+      await assertClaimablePrivateAssets(sb, [safeLogoPath]);
+    }
+
     const { data, error } = await sb
       .from('decor_enquiries')
       .insert({
@@ -973,10 +1122,26 @@ export async function saveDecorEnquiry(
     if (error) throw new Error(error.message);
 
     if (safeLogoPath) {
-      await sb
+      const { data: linkedRows, error: linkErr } = await sb
         .from('uploaded_assets')
         .update({ decor_enquiry_id: data.id })
-        .eq('storage_path', safeLogoPath);
+        .eq('storage_path', safeLogoPath)
+        .eq('bucket_id', PRIVATE_BUCKET)
+        .neq('folder', 'products')
+        .is('request_id', null)
+        .is('decor_enquiry_id', null)
+        .select('storage_path');
+
+      if (linkErr || (linkedRows?.length ?? 0) !== 1) {
+        await sb.from('decor_enquiries').delete().eq('id', data.id);
+        if (linkErr) {
+          throw new Error(`Failed to attach logo upload: ${linkErr.message}`);
+        }
+        throw new AssetOwnershipError(
+          'The uploaded logo is already attached to another submission.',
+          409
+        );
+      }
     }
 
     return {
