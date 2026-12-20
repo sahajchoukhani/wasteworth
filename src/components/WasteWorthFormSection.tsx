@@ -2,7 +2,11 @@
 
 import React, { useState } from 'react';
 import Image from 'next/image';
-import { Upload, X, CheckCircle2, AlertCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  FileUploadZone,
+  ManagedUploadItem,
+} from '@/components/FileUploadZone';
 
 const FORM_PRODUCTS = [
   'Recycled-Material Nameplates',
@@ -16,9 +20,7 @@ export function WasteWorthFormSection() {
   const [organizationName, setOrganizationName] = useState('');
   const [productType, setProductType] = useState(FORM_PRODUCTS[0]);
   const [approximateQuantity, setApproximateQuantity] = useState('');
-  const [colourPreferences, setColourPreferences] = useState(
-    'Deep Ocean Teal & Champagne Gold'
-  );
+  const [colourPreferences] = useState('Deep Ocean Teal & Champagne Gold');
   const [designPreferences, setDesignPreferences] = useState('');
   const [budgetRange, setBudgetRange] = useState('');
   const [specialInstructions, setSpecialInstructions] = useState('');
@@ -26,40 +28,15 @@ export function WasteWorthFormSection() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
-  const [logoPath, setLogoPath] = useState<string | undefined>(undefined);
-  const [logoName, setLogoName] = useState<string | undefined>(undefined);
+  const [logoItems, setLogoItems] = useState<ManagedUploadItem[]>([]);
+
+  const verifiedLogo = logoItems.find(
+    (i) => i.status === 'verified' && i.storagePath
+  );
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [referenceNumber, setReferenceNumber] = useState<string | null>(null);
-
-  const handleLogoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErrorMsg(null);
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setErrorMsg('Logo must be JPG, PNG, or WEBP.');
-      return;
-    }
-    if (file.size > 4 * 1024 * 1024) {
-      setErrorMsg('Logo file must be under 4 MB.');
-      return;
-    }
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('folder', 'logos');
-      const res = await fetch('/api/uploads', { method: 'POST', body: formData });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Logo upload failed.');
-      setLogoPath(data.storagePath);
-      setLogoName(file.name);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Logo upload failed.');
-    } finally {
-      e.target.value = '';
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,8 +62,8 @@ export function WasteWorthFormSection() {
           organizationName,
           productType,
           approximateQuantity,
-          logoPath,
-          logoName,
+          logoPath: verifiedLogo?.storagePath,
+          logoName: verifiedLogo?.name,
           colourPreferences,
           designPreferences,
           budgetRange,
@@ -298,38 +275,14 @@ export function WasteWorthFormSection() {
                   />
                 </div>
 
-                <div>
-                  <span className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5">
-                    Logo Upload (Optional, stored privately)
-                  </span>
-                  <div className="flex items-center gap-4">
-                    <label className="inline-flex items-center gap-2 border border-teal-deep/35 bg-cream px-4 py-2 text-xs uppercase tracking-[0.16em] cursor-pointer hover:bg-travertine">
-                      <Upload className="w-3.5 h-3.5" />
-                      {logoName ? 'Change Logo' : 'Upload Logo'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={handleLogoChange}
-                        className="hidden"
-                      />
-                    </label>
-                    {logoName && (
-                      <span className="inline-flex items-center gap-2 text-xs text-teal-deep">
-                        {logoName}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLogoPath(undefined);
-                            setLogoName(undefined);
-                          }}
-                          aria-label="Remove organization logo"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                </div>
+                <FileUploadZone
+                  folder="logos"
+                  label="Institutional / Brand Logo (Optional, Private)"
+                  helperText="Stored privately and accessed only via temporary signed URLs by WasteWorth admins."
+                  items={logoItems}
+                  onChange={setLogoItems}
+                  variant="compact"
+                />
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-gold/25">
                   <div>

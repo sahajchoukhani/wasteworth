@@ -60,6 +60,12 @@ export function Navbar() {
 
           <div className="hidden lg:flex items-center gap-4">
             <Link
+              href="/track"
+              className="text-[11px] uppercase tracking-[0.2em] text-teal-deep/85 hover:text-gold-dark transition-colors px-2 py-1"
+            >
+              Track
+            </Link>
+            <Link
               href="/admin"
               className="text-[11px] uppercase tracking-[0.2em] text-slate hover:text-teal-deep transition-colors px-2 py-1"
             >

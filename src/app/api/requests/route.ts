@@ -1,11 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit, isValidEmail, sanitizeText } from '@/lib/rateLimit';
 import {
+  AssetOwnershipError,
   getBackendMode,
   listCustomRequestsWithSignedUrls,
   saveCustomRequest,
 } from '@/lib/storage';
+import { generateTrackingToken, hashTrackingToken } from '@/lib/tracking';
+import { getUploadSessionHash } from '@/lib/uploadSession';
+import {
+  createAdminNotification,
+  enqueueNotification,
+} from '@/lib/email/outbox';
+import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
   const authed = await isAdminAuthenticated();
@@ -15,11 +24,26 @@ export async function GET() {
       { status: 401 }
     );
   }
-  const requests = await listCustomRequestsWithSignedUrls();
-  return NextResponse.json({
-    requests,
-    backendMode: getBackendMode(),
-  });
+  try {
+    const requests = await listCustomRequestsWithSignedUrls();
+    return NextResponse.json({
+      requests,
+      backendMode: getBackendMode(),
+    });
+  } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/requests GET] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/requests GET] error:', err);
+    return NextResponse.json(
+      { error: 'Failed to load customization requests.' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -72,15 +96,27 @@ export async function POST(req: NextRequest) {
 
     const uploadedImagePaths = Array.isArray(body.uploadedImagePaths)
       ? body.uploadedImagePaths
-          .map((p: unknown) => sanitizeText(p, 240))
-          .filter(Boolean)
+          .filter(isSafeStoragePath)
           .slice(0, 6)
       : [];
+    const referenceImagePaths = Array.isArray(body.referenceImagePaths)
+      ? body.referenceImagePaths
+          .filter(isSafeStoragePath)
+          .slice(0, 4)
+      : [];
+    const logoPath = isSafeStoragePath(body.customization?.logoPath)
+      ? body.customization.logoPath
+      : undefined;
+    const idempotencyKey = sanitizeText(body.idempotencyKey, 80) || undefined;
+    const trackingToken = generateTrackingToken();
+    const trackingTokenHash = hashTrackingToken(trackingToken);
 
     const saved = await saveCustomRequest({
       materials,
       customMaterial,
       productType,
+      trackingTokenHash,
+      idempotencyKey,
       customization: {
         colourPreference:
           sanitizeText(body.customization?.colourPreference, 80) ||
@@ -92,7 +128,7 @@ export async function POST(req: NextRequest) {
           sanitizeText(body.customization?.pattern, 80) || 'Organic Vein',
         size: sanitizeText(body.customization?.size, 60) || 'Standard',
         personalText: sanitizeText(body.customization?.personalText, 60),
-        logoPath: sanitizeText(body.customization?.logoPath, 240) || undefined,
+        logoPath,
         logoName: sanitizeText(body.customization?.logoName, 120) || undefined,
         specialInstructions: sanitizeText(
           body.customization?.specialInstructions,
@@ -100,6 +136,7 @@ export async function POST(req: NextRequest) {
         ),
       },
       uploadedImagePaths,
+      referenceImagePaths,
       uploadedImages: Array.isArray(body.uploadedImages)
         ? body.uploadedImages.slice(0, 6)
         : [],
@@ -111,18 +148,57 @@ export async function POST(req: NextRequest) {
         deliveryAddress,
         preferredContact,
       },
-    });
+    }, getUploadSessionHash(req));
+
+    await Promise.all([
+      enqueueNotification({
+        idempotencyKey: `req-received:${saved.id}`,
+        eventType: 'CUSTOMIZATION_RECEIVED',
+        recipientEmail: email,
+        entityType: 'request',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+        templateData: {
+          customerName: fullName,
+          statusLabel: 'Submitted',
+        },
+      }),
+      createAdminNotification({
+        kind: 'new_request',
+        title: `New creation request ${saved.referenceNumber}`,
+        message: `${fullName} requested a custom ${productType}.`,
+        entityType: 'request',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+      }),
+    ]);
 
     return NextResponse.json(
       {
         success: true,
         referenceNumber: saved.referenceNumber,
+        trackingToken,
         request: saved,
         backendMode: getBackendMode(),
       },
       { status: 201 }
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/requests POST] config error:', err.message);
+      return NextResponse.json(
+        {
+          error:
+            'Database backend is not configured in this environment. Please try again later.',
+          code: err.code,
+        },
+        { status: 503 }
+      );
+    }
+    console.error('[api/requests POST] error:', err);
     return NextResponse.json(
       { error: 'Unable to save your customization request. Please retry.' },
       { status: 500 }

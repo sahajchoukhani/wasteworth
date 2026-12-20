@@ -1,11 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit, isValidEmail, sanitizeText } from '@/lib/rateLimit';
 import {
+  AssetOwnershipError,
   getBackendMode,
   listDecorEnquiriesWithSignedUrls,
   saveDecorEnquiry,
 } from '@/lib/storage';
+import { isSafeStoragePath } from '@/lib/validation';
+import { getUploadSessionHash } from '@/lib/uploadSession';
+import { generateTrackingToken, hashTrackingToken } from '@/lib/tracking';
+import {
+  createAdminNotification,
+  enqueueNotification,
+} from '@/lib/email/outbox';
 
 export async function GET() {
   const authed = await isAdminAuthenticated();
@@ -15,11 +24,26 @@ export async function GET() {
       { status: 401 }
     );
   }
-  const enquiries = await listDecorEnquiriesWithSignedUrls();
-  return NextResponse.json({
-    enquiries,
-    backendMode: getBackendMode(),
-  });
+  try {
+    const enquiries = await listDecorEnquiriesWithSignedUrls();
+    return NextResponse.json({
+      enquiries,
+      backendMode: getBackendMode(),
+    });
+  } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/decor-enquiries GET] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/decor-enquiries GET] error:', err);
+    return NextResponse.json(
+      { error: 'Failed to load decor enquiries.' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -55,11 +79,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const logoPath = isSafeStoragePath(body.logoPath)
+      ? body.logoPath
+      : undefined;
+
+    const trackingToken = generateTrackingToken();
+    const trackingTokenHash = hashTrackingToken(trackingToken);
+
     const saved = await saveDecorEnquiry({
       organizationName,
       productType,
       approximateQuantity,
-      logoPath: sanitizeText(body.logoPath, 240) || undefined,
+      logoPath,
       logoName: sanitizeText(body.logoName, 120) || undefined,
       colourPreferences:
         sanitizeText(body.colourPreferences, 160) || 'Deep Ocean Teal & Brass',
@@ -70,18 +101,58 @@ export async function POST(req: NextRequest) {
       email,
       phone,
       city: sanitizeText(body.city, 80),
-    });
+      trackingTokenHash,
+    }, getUploadSessionHash(req));
+
+    await Promise.all([
+      enqueueNotification({
+        idempotencyKey: `decor-received:${saved.id}`,
+        eventType: 'B2B_ENQUIRY_RECEIVED',
+        recipientEmail: email,
+        entityType: 'decor_enquiry',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+        templateData: {
+          customerName: contactName,
+          statusLabel: 'Submitted',
+        },
+      }),
+      createAdminNotification({
+        kind: 'new_decor_enquiry',
+        title: `New B2B enquiry ${saved.referenceNumber}`,
+        message: `${organizationName} enquired about ${productType} (qty: ${approximateQuantity}).`,
+        entityType: 'decor_enquiry',
+        entityId: saved.id,
+        entityRef: saved.referenceNumber,
+      }),
+    ]);
 
     return NextResponse.json(
       {
         success: true,
         referenceNumber: saved.referenceNumber,
+        trackingToken,
         enquiry: saved,
         backendMode: getBackendMode(),
       },
       { status: 201 }
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof AssetOwnershipError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/decor-enquiries POST] config error:', err.message);
+      return NextResponse.json(
+        {
+          error:
+            'Database backend is not configured in this environment. Please try again later.',
+          code: err.code,
+        },
+        { status: 503 }
+      );
+    }
+    console.error('[api/decor-enquiries POST] error:', err);
     return NextResponse.json(
       { error: 'Unable to submit enquiry. Please retry.' },
       { status: 500 }

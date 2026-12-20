@@ -49,6 +49,11 @@ export function Footer() {
                   WasteWorth Loop
                 </a>
               </li>
+              <li>
+                <Link href="/track" className="hover:text-gold-light transition-colors">
+                  Track Order
+                </Link>
+              </li>
             </ul>
           </div>
 

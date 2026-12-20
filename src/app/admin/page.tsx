@@ -16,17 +16,29 @@ import {
 import {
   CustomCreationRequest,
   DecorEnquiry,
+  ORDER_STATUS_LABELS,
   ProductCategory,
   ProductItem,
   RequestStatus,
 } from '@/types/wasteworth';
 import { WasteWorthWordmark } from '@/components/WasteWorthEmblem';
+import {
+  FileUploadZone,
+  ManagedUploadItem,
+} from '@/components/FileUploadZone';
+import { OverviewPanel } from '@/components/admin/OverviewPanel';
+import { QuotationsPanel } from '@/components/admin/QuotationsPanel';
+import { AuditLogPanel } from '@/components/admin/AuditLogPanel';
+import { NotificationsPanel } from '@/components/admin/NotificationsPanel';
+import { QuotationModal } from '@/components/admin/QuotationModal';
 
 const STATUS_OPTIONS: RequestStatus[] = [
   'NEW',
   'UNDER_REVIEW',
+  'QUOTED',
   'ACCEPTED',
   'REJECTED',
+  'CANCELLED',
   'IN_PRODUCTION',
   'COMPLETED',
 ];
@@ -43,8 +55,10 @@ function StatusBadge({ status }: { status: RequestStatus }) {
   const styles: Record<RequestStatus, string> = {
     NEW: 'bg-teal-deep text-ivory border-teal-deep',
     UNDER_REVIEW: 'bg-gold/25 text-gold-dark border-gold',
+    QUOTED: 'bg-amber-900/15 text-amber-900 border-amber-700/40',
     ACCEPTED: 'bg-emerald-900/15 text-emerald-900 border-emerald-700/40',
     REJECTED: 'bg-red-900/10 text-red-900 border-red-700/30',
+    CANCELLED: 'bg-stone-200 text-stone-700 border-stone-400',
     IN_PRODUCTION: 'bg-teal-mid/20 text-teal-deep border-teal-mid',
     COMPLETED: 'bg-teal-abyss text-gold-light border-gold',
   };
@@ -54,17 +68,29 @@ function StatusBadge({ status }: { status: RequestStatus }) {
         styles[status] || styles.NEW
       }`}
     >
-      {status.replace('_', ' ')}
+      {ORDER_STATUS_LABELS[status] || status.replace('_', ' ')}
     </span>
   );
 }
 
 export default function AdminDashboardPage() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const [supabaseAuthEnabled, setSupabaseAuthEnabled] = useState(false);
+  const [passcodeEnabled, setPasscodeEnabled] = useState(false);
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<'requests' | 'decor' | 'products'>('requests');
+  const [tab, setTab] = useState<
+    'overview' | 'requests' | 'quotations' | 'decor' | 'products' | 'notifications' | 'audit'
+  >('overview');
+  const [quoteTarget, setQuoteTarget] = useState<{
+    kind: 'request' | 'decor_enquiry';
+    id: string;
+    referenceNumber: string;
+    label: string;
+  } | null>(null);
   const [searchRef, setSearchRef] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
@@ -96,6 +122,7 @@ export default function AdminDashboardPage() {
   const [newProdMat, setNewProdMat] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdImg, setNewProdImg] = useState('/images/real/product-keychain.jpg');
+  const [prodUploadItems, setProdUploadItems] = useState<ManagedUploadItem[]>([]);
 
   const fetchData = useCallback(async () => {
     setLoadingData(true);
@@ -128,6 +155,8 @@ export default function AdminDashboardPage() {
       .then((r) => r.json())
       .then((d) => {
         setAuthenticated(Boolean(d.authenticated));
+        setSupabaseAuthEnabled(Boolean(d.supabaseAuthEnabled));
+        setPasscodeEnabled(Boolean(d.passcodeEnabled));
         if (d.authenticated) fetchData();
       })
       .catch(() => setAuthenticated(false));
@@ -136,16 +165,21 @@ export default function AdminDashboardPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    const payload = supabaseAuthEnabled
+      ? { email: adminEmail.trim(), password: adminPassword }
+      : { passcode };
     const res = await fetch('/api/admin/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode }),
+      body: JSON.stringify(payload),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setAuthError('Invalid studio passcode.');
+      setAuthError(data.error || 'Authentication failed.');
       return;
     }
     setAuthenticated(true);
+    setAdminPassword('');
     setPasscode('');
     fetchData();
   };
@@ -301,22 +335,68 @@ export default function AdminDashboardPage() {
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label
-                htmlFor="studioPasscode"
-                className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
-              >
-                Studio Passcode
-              </label>
-              <input
-                id="studioPasscode"
-                type="password"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter passcode"
-                className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
-              />
-            </div>
+            {supabaseAuthEnabled ? (
+              <>
+                <div>
+                  <label
+                    htmlFor="adminEmail"
+                    className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                  >
+                    Administrator Email
+                  </label>
+                  <input
+                    id="adminEmail"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    placeholder="admin@wasteworth.in"
+                    className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="adminPassword"
+                    className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="adminPassword"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                  />
+                </div>
+              </>
+            ) : passcodeEnabled ? (
+              <div>
+                <label
+                  htmlFor="studioPasscode"
+                  className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                >
+                  Studio Passcode
+                </label>
+                <input
+                  id="studioPasscode"
+                  type="password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Enter configured passcode"
+                  className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                />
+              </div>
+            ) : (
+              <div className="border border-amber-700/30 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                Administrator authentication is not configured in this environment.
+                Configure Supabase Auth (recommended) or <code>ADMIN_PASSCODE</code> on the server.
+              </div>
+            )}
 
             {authError && (
               <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50 border border-red-200 px-3 py-2">
@@ -327,9 +407,10 @@ export default function AdminDashboardPage() {
 
             <button
               type="submit"
-              className="w-full bg-teal-deep text-ivory py-3.5 text-xs uppercase tracking-[0.22em] font-semibold hover:bg-gold hover:text-teal-abyss transition-colors"
+              disabled={!supabaseAuthEnabled && !passcodeEnabled}
+              className="w-full bg-teal-deep text-ivory py-3.5 text-xs uppercase tracking-[0.22em] font-semibold hover:bg-gold hover:text-teal-abyss transition-colors disabled:opacity-50"
             >
-              Unlock Studio Dashboard
+              Sign In to Studio Dashboard
             </button>
           </form>
 
@@ -342,7 +423,7 @@ export default function AdminDashboardPage() {
               Back to Website
             </Link>
             <span className="font-mono text-[10px]">
-              Default: WASTEWORTH2026
+              {supabaseAuthEnabled ? 'Supabase Auth' : 'Restricted Access'}
             </span>
           </div>
         </div>
@@ -465,6 +546,17 @@ export default function AdminDashboardPage() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => setTab('overview')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'overview'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('requests')}
               className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
                 tab === 'requests'
@@ -473,6 +565,17 @@ export default function AdminDashboardPage() {
               }`}
             >
               Customizations ({requests.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('quotations')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'quotations'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Quotations
             </button>
             <button
               type="button"
@@ -495,6 +598,28 @@ export default function AdminDashboardPage() {
               }`}
             >
               Products ({products.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('notifications')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'notifications'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Notifications
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('audit')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'audit'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Audit Log
             </button>
           </div>
 
@@ -559,7 +684,15 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* PRODUCT MANAGEMENT TAB */}
-        {tab === 'products' ? (
+        {tab === 'overview' ? (
+          <OverviewPanel onJumpTab={(t) => setTab(t)} />
+        ) : tab === 'quotations' ? (
+          <QuotationsPanel />
+        ) : tab === 'notifications' ? (
+          <NotificationsPanel />
+        ) : tab === 'audit' ? (
+          <AuditLogPanel />
+        ) : tab === 'products' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-3">
               {products.map((prod) => (
@@ -683,9 +816,27 @@ export default function AdminDashboardPage() {
                 />
               </div>
 
+              <FileUploadZone
+                folder="products"
+                label="Product Photography (Public Bucket)"
+                helperText="Uploaded to the public product-images bucket for published catalogue display."
+                maxSizeMB={5}
+                items={prodUploadItems}
+                onChange={(next) => {
+                  setProdUploadItems(next);
+                  const verified = next.find(
+                    (i) => i.status === 'verified' && i.publicUrl
+                  );
+                  if (verified?.publicUrl) {
+                    setNewProdImg(verified.publicUrl);
+                  }
+                }}
+                variant="compact"
+              />
+
               <div>
                 <label className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1">
-                  Image Path
+                  Image URL / Path
                 </label>
                 <input
                   type="text"
@@ -938,7 +1089,7 @@ export default function AdminDashboardPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         onClick={handleSaveUpdate}
@@ -947,6 +1098,20 @@ export default function AdminDashboardPage() {
                       >
                         <Save className="w-3.5 h-3.5" />
                         {saving ? 'Saving...' : 'Save Studio Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuoteTarget({
+                            kind: 'request',
+                            id: activeRequest.id,
+                            referenceNumber: activeRequest.referenceNumber,
+                            label: activeRequest.customer.fullName,
+                          })
+                        }
+                        className="inline-flex items-center gap-2 border border-gold bg-gold/15 text-teal-abyss px-5 py-2.5 text-xs uppercase tracking-[0.18em] hover:bg-gold"
+                      >
+                        Prepare Quotation
                       </button>
                       {saveMessage && (
                         <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800">
@@ -1048,7 +1213,7 @@ export default function AdminDashboardPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         onClick={handleSaveUpdate}
@@ -1057,6 +1222,20 @@ export default function AdminDashboardPage() {
                       >
                         <Save className="w-3.5 h-3.5" />
                         {saving ? 'Saving...' : 'Save Studio Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuoteTarget({
+                            kind: 'decor_enquiry',
+                            id: activeDecor.id,
+                            referenceNumber: activeDecor.referenceNumber,
+                            label: activeDecor.organizationName,
+                          })
+                        }
+                        className="inline-flex items-center gap-2 border border-gold bg-gold/15 text-teal-abyss px-5 py-2.5 text-xs uppercase tracking-[0.18em] hover:bg-gold"
+                      >
+                        Prepare Quotation
                       </button>
                       {saveMessage && (
                         <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800">
@@ -1078,6 +1257,17 @@ export default function AdminDashboardPage() {
           </div>
         )}
       </main>
+
+      {quoteTarget && (
+        <QuotationModal
+          target={quoteTarget}
+          onClose={() => setQuoteTarget(null)}
+          onSaved={() => {
+            setSaveMessage('Quotation saved and logged.');
+            void fetchData();
+          }}
+        />
+      )}
     </div>
   );
 }
