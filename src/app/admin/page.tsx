@@ -29,6 +29,7 @@ import {
 import { OverviewPanel } from '@/components/admin/OverviewPanel';
 import { QuotationsPanel } from '@/components/admin/QuotationsPanel';
 import { AuditLogPanel } from '@/components/admin/AuditLogPanel';
+import { NotificationsPanel } from '@/components/admin/NotificationsPanel';
 import { QuotationModal } from '@/components/admin/QuotationModal';
 
 const STATUS_OPTIONS: RequestStatus[] = [
@@ -82,7 +83,7 @@ export default function AdminDashboardPage() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [tab, setTab] = useState<
-    'overview' | 'requests' | 'quotations' | 'decor' | 'products' | 'audit'
+    'overview' | 'requests' | 'quotations' | 'decor' | 'products' | 'notifications' | 'audit'
   >('overview');
   const [quoteTarget, setQuoteTarget] = useState<{
     kind: 'request' | 'decor_enquiry';
@@ -600,6 +601,17 @@ export default function AdminDashboardPage() {
             </button>
             <button
               type="button"
+              onClick={() => setTab('notifications')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'notifications'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Notifications
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('audit')}
               className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
                 tab === 'audit'
@@ -676,6 +688,8 @@ export default function AdminDashboardPage() {
           <OverviewPanel onJumpTab={(t) => setTab(t)} />
         ) : tab === 'quotations' ? (
           <QuotationsPanel />
+        ) : tab === 'notifications' ? (
+          <NotificationsPanel />
         ) : tab === 'audit' ? (
           <AuditLogPanel />
         ) : tab === 'products' ? (
