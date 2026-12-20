@@ -5,14 +5,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Upload,
-  X,
   AlertCircle,
   CheckCircle2,
-  ImagePlus,
   RotateCcw,
 } from 'lucide-react';
-import { UploadedImageItem } from '@/types/wasteworth';
+import {
+  FileUploadZone,
+  ManagedUploadItem,
+} from '@/components/FileUploadZone';
 
 export interface PreselectedProductTrigger {
   product: string;
@@ -122,13 +122,30 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   const [pattern, setPattern] = useState('Organic Vein');
   const [size, setSize] = useState('Standard');
   const [personalText, setPersonalText] = useState('');
-  const [logoPath, setLogoPath] = useState<string | undefined>(undefined);
-  const [logoName, setLogoName] = useState<string | undefined>(undefined);
+  const [logoItems, setLogoItems] = useState<ManagedUploadItem[]>([]);
+  const [referenceItems, setReferenceItems] = useState<ManagedUploadItem[]>([]);
   const [specialInstructions, setSpecialInstructions] = useState('');
 
   // Step 4 — Private storage uploads
-  const [uploadedImages, setUploadedImages] = useState<UploadedImageItem[]>([]);
-  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [materialItems, setMaterialItems] = useState<ManagedUploadItem[]>([]);
+
+  // Derived verified upload counts for live Studio Order Sheet
+  const verifiedMaterialPaths = materialItems
+    .filter((i) => i.status === 'verified' && i.storagePath)
+    .map((i) => i.storagePath!);
+  const verifiedRefPaths = referenceItems
+    .filter((i) => i.status === 'verified' && i.storagePath)
+    .map((i) => i.storagePath!);
+  const verifiedLogoItem = logoItems.find(
+    (i) => i.status === 'verified' && i.storagePath
+  );
+  const totalVerifiedUploads =
+    verifiedMaterialPaths.length +
+    verifiedRefPaths.length +
+    (verifiedLogoItem ? 1 : 0);
+  const uploadingFiles = [...materialItems, ...referenceItems, ...logoItems].some(
+    (i) => i.status === 'uploading'
+  );
 
   // Step 5
   const [fullName, setFullName] = useState('');
@@ -151,91 +168,6 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
     setMaterials((prev) =>
       prev.includes(mat) ? prev.filter((m) => m !== mat) : [...prev, mat]
     );
-  };
-
-  const handleMaterialImages = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
-    setErrorMsg(null);
-    setUploadingFiles(true);
-
-    try {
-      const remainingSlots = 6 - uploadedImages.length;
-      const batch = files.slice(0, remainingSlots);
-      const uploadedItems: UploadedImageItem[] = [];
-
-      for (const file of batch) {
-        if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-          setErrorMsg('Only JPG, PNG, and WEBP images are supported.');
-          continue;
-        }
-        if (file.size > 4 * 1024 * 1024) {
-          setErrorMsg(`"${file.name}" exceeds 4 MB.`);
-          continue;
-        }
-
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('folder', 'materials');
-
-        const res = await fetch('/api/uploads', {
-          method: 'POST',
-          body: formData,
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `Failed to upload ${file.name}`);
-        }
-
-        const previewUrl = URL.createObjectURL(file);
-        uploadedItems.push({
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name,
-          size: file.size,
-          storagePath: data.storagePath,
-          dataUrl: previewUrl,
-        });
-      }
-
-      setUploadedImages((prev) => [...prev, ...uploadedItems]);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Image upload failed. Please retry.'
-      );
-    } finally {
-      setUploadingFiles(false);
-      e.target.value = '';
-    }
-  };
-
-  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setErrorMsg(null);
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setErrorMsg('Logo must be JPG, PNG, or WEBP.');
-      return;
-    }
-    if (file.size > 4 * 1024 * 1024) {
-      setErrorMsg('Logo file must be under 4 MB.');
-      return;
-    }
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('folder', 'logos');
-      const res = await fetch('/api/uploads', { method: 'POST', body: formData });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Logo upload failed.');
-      setLogoPath(data.storagePath);
-      setLogoName(file.name);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Logo upload failed.');
-    } finally {
-      e.target.value = '';
-    }
   };
 
   const validateCurrentStep = (): boolean => {
@@ -292,10 +224,6 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const uploadedImagePaths = uploadedImages
-        .map((img) => img.storagePath)
-        .filter((p): p is string => Boolean(p));
-
       const payload = {
         materials,
         customMaterial: customMaterial.trim(),
@@ -307,11 +235,12 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
           pattern,
           size,
           personalText: personalText.trim(),
-          logoPath,
-          logoName,
+          logoPath: verifiedLogoItem?.storagePath,
+          logoName: verifiedLogoItem?.name,
           specialInstructions: specialInstructions.trim(),
         },
-        uploadedImagePaths,
+        uploadedImagePaths: verifiedMaterialPaths,
+        referenceImagePaths: verifiedRefPaths,
         customer: {
           fullName: fullName.trim(),
           email: email.trim(),
@@ -349,7 +278,9 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   const resetWizard = () => {
     setSubmittedRef(null);
     setStep(1);
-    setUploadedImages([]);
+    setMaterialItems([]);
+    setReferenceItems([]);
+    setLogoItems([]);
     setPersonalText('');
     setSpecialInstructions('');
     setErrorMsg(null);
@@ -701,38 +632,25 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                         </div>
                       </div>
 
-                      <div>
-                        <span className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5">
-                          Optional Crest / Logo Upload
-                        </span>
-                        <div className="flex items-center gap-4">
-                          <label className="inline-flex items-center gap-2 border border-teal-deep/35 bg-ivory px-4 py-2.5 text-xs uppercase tracking-[0.16em] cursor-pointer hover:bg-travertine">
-                            <Upload className="w-3.5 h-3.5" />
-                            {logoName ? 'Replace Logo' : 'Upload Logo'}
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              onChange={handleLogoUpload}
-                              className="hidden"
-                            />
-                          </label>
-                          {logoName && (
-                            <span className="inline-flex items-center gap-2 text-xs text-teal-deep">
-                              {logoName}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setLogoPath(undefined);
-                                  setLogoName(undefined);
-                                }}
-                                aria-label="Remove logo"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </span>
-                          )}
-                        </div>
-                      </div>
+                      <FileUploadZone
+                        folder="logos"
+                        label="Optional Crest / Logo Upload"
+                        helperText="Stored privately in Supabase Storage. Only authorized WasteWorth staff can view it."
+                        items={logoItems}
+                        onChange={setLogoItems}
+                        variant="compact"
+                      />
+
+                      <FileUploadZone
+                        folder="references"
+                        label="Customization Reference Images (Optional)"
+                        helperText="Upload up to 4 inspiration photos or sketches for our studio."
+                        multiple
+                        maxFiles={4}
+                        items={referenceItems}
+                        onChange={setReferenceItems}
+                        variant="compact"
+                      />
 
                       <div>
                         <label
@@ -768,56 +686,15 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                         </p>
                       </div>
 
-                      <label className="flex flex-col items-center justify-center border border-dashed border-teal-deep/40 bg-ivory p-8 text-center cursor-pointer hover:bg-travertine/50 transition-colors">
-                        <ImagePlus className="w-7 h-7 text-teal-deep mb-2.5" />
-                        <span className="font-serif text-xl text-teal-abyss">
-                          {uploadingFiles
-                            ? 'Uploading securely...'
-                            : 'Select material photographs'}
-                        </span>
-                        <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate mt-1">
-                          JPG, PNG, WEBP · Max 4 MB each · Up to 6 photos
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          multiple
-                          disabled={uploadingFiles}
-                          onChange={handleMaterialImages}
-                          className="hidden"
-                        />
-                      </label>
-
-                      {uploadedImages.length > 0 && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
-                          {uploadedImages.map((img) => (
-                            <div
-                              key={img.id}
-                              className="relative border border-teal-deep/20 bg-ivory p-1.5"
-                            >
-                              {img.dataUrl && (
-                                <img
-                                  src={img.dataUrl}
-                                  alt={img.name}
-                                  className="w-full aspect-square object-cover"
-                                />
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setUploadedImages((prev) =>
-                                    prev.filter((i) => i.id !== img.id)
-                                  )
-                                }
-                                aria-label={`Remove ${img.name}`}
-                                className="absolute top-2 right-2 bg-teal-abyss/90 text-ivory p-1.5 hover:bg-gold hover:text-teal-abyss"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <FileUploadZone
+                        folder="materials"
+                        label="Customer Waste Material Photographs"
+                        helperText="Upload up to 6 clear photos of your bottles, cans, caps, or fabric so our studio can assess suitability."
+                        multiple
+                        maxFiles={6}
+                        items={materialItems}
+                        onChange={setMaterialItems}
+                      />
                     </div>
                   )}
 
@@ -984,8 +861,10 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           </p>
                         )}
                         <p>
-                          <span className="text-slate">Uploaded Photos:</span>{' '}
-                          <strong>{uploadedImages.length} stored</strong>
+                          <span className="text-slate">Uploaded Files:</span>{' '}
+                          <strong>
+                            {totalVerifiedUploads} verified ({verifiedMaterialPaths.length} material, {verifiedRefPaths.length} reference, {verifiedLogoItem ? 1 : 0} logo)
+                          </strong>
                         </p>
                         <p>
                           <span className="text-slate">Customer:</span>{' '}
@@ -1099,9 +978,9 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-teal-deep/10 pb-2">
-                <dt className="text-slate">Photos</dt>
+                <dt className="text-slate">Uploads</dt>
                 <dd className="text-right font-medium text-teal-abyss">
-                  {uploadedImages.length} uploaded
+                  {totalVerifiedUploads} verified
                 </dd>
               </div>
               {fullName && (

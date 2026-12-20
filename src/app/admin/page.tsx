@@ -21,6 +21,10 @@ import {
   RequestStatus,
 } from '@/types/wasteworth';
 import { WasteWorthWordmark } from '@/components/WasteWorthEmblem';
+import {
+  FileUploadZone,
+  ManagedUploadItem,
+} from '@/components/FileUploadZone';
 
 const STATUS_OPTIONS: RequestStatus[] = [
   'NEW',
@@ -100,6 +104,7 @@ export default function AdminDashboardPage() {
   const [newProdMat, setNewProdMat] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdImg, setNewProdImg] = useState('/images/real/product-keychain.jpg');
+  const [prodUploadItems, setProdUploadItems] = useState<ManagedUploadItem[]>([]);
 
   const fetchData = useCallback(async () => {
     setLoadingData(true);
@@ -741,9 +746,27 @@ export default function AdminDashboardPage() {
                 />
               </div>
 
+              <FileUploadZone
+                folder="products"
+                label="Product Photography (Public Bucket)"
+                helperText="Uploaded to the public product-images bucket for published catalogue display."
+                maxSizeMB={5}
+                items={prodUploadItems}
+                onChange={(next) => {
+                  setProdUploadItems(next);
+                  const verified = next.find(
+                    (i) => i.status === 'verified' && i.publicUrl
+                  );
+                  if (verified?.publicUrl) {
+                    setNewProdImg(verified.publicUrl);
+                  }
+                }}
+                variant="compact"
+              />
+
               <div>
                 <label className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1">
-                  Image Path
+                  Image URL / Path
                 </label>
                 <input
                   type="text"
