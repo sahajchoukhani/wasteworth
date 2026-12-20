@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import Image from 'next/image';
+import Link from 'next/link';
 import {
   Check,
   ChevronLeft,
@@ -8,6 +10,9 @@ import {
   AlertCircle,
   CheckCircle2,
   RotateCcw,
+  Copy,
+  ExternalLink,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   FileUploadZone,
@@ -23,50 +28,57 @@ interface WasteWizardSectionProps {
   preselected?: PreselectedProductTrigger | null;
 }
 
+const DRAFT_STORAGE_KEY = 'ww_wizard_draft_v1';
+
 const MATERIAL_OPTIONS = [
   {
     id: 'Plastic bottles',
     label: 'Plastic Bottles',
-    note: 'PET beverage & water bottles (clear, teal, or tinted)',
+    note: 'Clear or tinted PET beverage & water bottles',
+    image: '/images/real/waste-bottles.jpg',
   },
   {
     id: 'Plastic containers',
-    label: 'Plastic Containers',
+    label: 'Bottle Caps & Containers',
     note: 'HDPE/PP tubs, lids, cosmetic jars & caps',
+    image: '/images/real/waste-caps.jpg',
   },
   {
     id: 'Plastic packaging',
-    label: 'Plastic Packaging',
+    label: 'Sorted Plastic Packaging',
     note: 'Clean rigid trays, sleeves & colourful wrappers',
+    image: '/images/real/waste-sorted.jpg',
   },
   {
     id: 'Aluminium cans',
     label: 'Aluminium Cans',
     note: 'Beverage cans for brushed metallic inlays & cores',
+    image: '/images/real/waste-cans.jpg',
   },
   {
-    id: 'Old accessories',
-    label: 'Old Accessories',
-    note: 'Broken chains, clasps, beads & unworn hardware',
+    id: 'Old denim & textiles',
+    label: 'Old Denim & Textiles',
+    note: 'Worn jeans, cotton fabric & reclaimed weaves',
+    image: '/images/real/waste-denim.jpg',
   },
   {
     id: 'Other reusable materials',
     label: 'Other Reusable Materials',
-    note: 'Old denim, cotton fabric, or specify below',
+    note: 'Broken accessories or describe your material below',
+    image: '/images/real/waste-sorted.jpg',
   },
 ];
 
 const PRODUCT_OPTIONS = [
-  'Keychain',
-  'Earrings',
-  'Ring',
-  'Bangles',
-  'Necklace / pendant',
-  'Planter',
-  'Decorative item',
-  'Nameplate',
-  'Wall art',
-  'Something else',
+  { id: 'Keychain', label: 'Keychain', image: '/images/real/product-keychain.jpg' },
+  { id: 'Earrings', label: 'Earrings', image: '/images/real/product-earrings.jpg' },
+  { id: 'Ring', label: 'Ring', image: '/images/real/product-ring.jpg' },
+  { id: 'Bangles', label: 'Bangles', image: '/images/real/product-bangle.jpg' },
+  { id: 'Planter', label: 'Vase / Planter', image: '/images/real/product-vase.jpg' },
+  { id: 'Necklace / pendant', label: 'Necklace / Pendant', image: null },
+  { id: 'Decorative item', label: 'Decorative Item', image: null },
+  { id: 'Nameplate', label: 'Nameplate', image: null },
+  { id: 'Something else', label: 'Something Else', image: null },
 ];
 
 const COLOUR_SWATCHES = [
@@ -85,7 +97,55 @@ const DESIGN_STYLES = [
 ];
 
 const PATTERNS = ['Organic Vein', 'Fluted Ridge', 'Smooth Satin', 'Hammered Edge'];
-const SIZES = ['Petite / Delicate', 'Standard', 'Statement / Bold', 'Custom Fit'];
+
+const SIZING_BY_PRODUCT: Record<string, { label: string; options: string[] }> = {
+  Ring: {
+    label: 'Ring Size',
+    options: ['US 5', 'US 6', 'US 7', 'US 8', 'US 9', 'US 10', 'US 11', 'Custom measurement'],
+  },
+  Bangles: {
+    label: 'Wrist / Bangle Size',
+    options: ['2.2 (Small)', '2.4 (Medium)', '2.6 (Large)', '2.8 (XL)', 'Open Adjustable Cuff'],
+  },
+  Earrings: {
+    label: 'Drop Length',
+    options: ['Petite Stud', 'Mid Drop (~3 cm)', 'Statement Drop (~5 cm)'],
+  },
+  Keychain: {
+    label: 'Fob Scale',
+    options: ['Compact (~4 cm)', 'Standard (~5.5 cm)', 'Statement (~7 cm)'],
+  },
+  Planter: {
+    label: 'Vessel Height',
+    options: ['Small (~10 cm)', 'Medium (~15 cm)', 'Custom dimensions'],
+  },
+};
+
+const CONDITIONAL_DETAIL_BY_PRODUCT: Record<
+  string,
+  { label: string; options: string[] }
+> = {
+  Ring: {
+    label: 'Band Profile',
+    options: ['4mm Slim Band', '6mm Flat Band', 'Sculpted Signet Plateau'],
+  },
+  Bangles: {
+    label: 'Cuff Width',
+    options: ['Narrow (8mm)', 'Medium (14mm)', 'Architectural Wide (22mm)'],
+  },
+  Earrings: {
+    label: 'Hook / Hardware Metal',
+    options: ['Hypoallergenic Brass', 'Gold-toned Finish', 'Silver-toned Finish'],
+  },
+  Keychain: {
+    label: 'Clasp Finish',
+    options: ['Brushed Brass', 'Antique Gold', 'Matte Steel'],
+  },
+  Planter: {
+    label: 'Surface Finish',
+    options: ['Matte Mineral', 'Satin Seal', 'Raw Speckle'],
+  },
+};
 
 const STEP_TITLES = [
   'Material',
@@ -96,8 +156,17 @@ const STEP_TITLES = [
   'Review',
 ];
 
+function createDraftId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return `wwd_${crypto.randomUUID()}`;
+  }
+  return `wwd_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   const [step, setStep] = useState(1);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState<string>('');
 
   // Step 1
   const [materials, setMaterials] = useState<string[]>(['Plastic bottles']);
@@ -109,7 +178,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
 
   if (preselected && preselected.seq !== lastTriggerSeq) {
     setLastTriggerSeq(preselected.seq);
-    if (PRODUCT_OPTIONS.includes(preselected.product)) {
+    if (PRODUCT_OPTIONS.some((p) => p.id === preselected.product)) {
       setProductType(preselected.product);
       setStep(1);
     }
@@ -121,6 +190,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   const [designStyle, setDesignStyle] = useState('Marbled Atelier');
   const [pattern, setPattern] = useState('Organic Vein');
   const [size, setSize] = useState('Standard');
+  const [conditionalDetail, setConditionalDetail] = useState('');
   const [personalText, setPersonalText] = useState('');
   const [logoItems, setLogoItems] = useState<ManagedUploadItem[]>([]);
   const [referenceItems, setReferenceItems] = useState<ManagedUploadItem[]>([]);
@@ -129,7 +199,95 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   // Step 4 — Private storage uploads
   const [materialItems, setMaterialItems] = useState<ManagedUploadItem[]>([]);
 
-  // Derived verified upload counts for live Studio Order Sheet
+  // Step 5 (NEVER persisted in localStorage!)
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [preferredContact, setPreferredContact] = useState<
+    'WhatsApp' | 'Email' | 'Phone'
+  >('WhatsApp');
+
+  // Submission State
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
+  const [trackingToken, setTrackingToken] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+
+  // Hydrate ONLY non-sensitive design draft from localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (raw) {
+        const d = JSON.parse(raw);
+        if (Array.isArray(d.materials)) setMaterials(d.materials);
+        if (typeof d.customMaterial === 'string') setCustomMaterial(d.customMaterial);
+        if (typeof d.productType === 'string') setProductType(d.productType);
+        if (typeof d.colourPreference === 'string') setColourPreference(d.colourPreference);
+        if (typeof d.colourHex === 'string') setColourHex(d.colourHex);
+        if (typeof d.designStyle === 'string') setDesignStyle(d.designStyle);
+        if (typeof d.pattern === 'string') setPattern(d.pattern);
+        if (typeof d.size === 'string') setSize(d.size);
+        if (typeof d.conditionalDetail === 'string') setConditionalDetail(d.conditionalDetail);
+        if (typeof d.personalText === 'string') setPersonalText(d.personalText);
+        if (typeof d.specialInstructions === 'string') setSpecialInstructions(d.specialInstructions);
+        if (typeof d.idempotencyKey === 'string' && d.idempotencyKey) {
+          setIdempotencyKey(d.idempotencyKey);
+        } else {
+          setIdempotencyKey(createDraftId());
+        }
+      } else {
+        setIdempotencyKey(createDraftId());
+      }
+    } catch {
+      setIdempotencyKey(createDraftId());
+    }
+  }, []);
+
+  // Auto-save ONLY non-sensitive design choices (zero PII, zero private files)
+  useEffect(() => {
+    if (submittedRef || !idempotencyKey) return;
+    try {
+      const draft = {
+        materials,
+        customMaterial,
+        productType,
+        colourPreference,
+        colourHex,
+        designStyle,
+        pattern,
+        size,
+        conditionalDetail,
+        personalText,
+        specialInstructions,
+        idempotencyKey,
+      };
+      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+      setDraftSavedAt(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    submittedRef,
+    idempotencyKey,
+    materials,
+    customMaterial,
+    productType,
+    colourPreference,
+    colourHex,
+    designStyle,
+    pattern,
+    size,
+    conditionalDetail,
+    personalText,
+    specialInstructions,
+  ]);
+
+  // Derived verified upload counts
   const verifiedMaterialPaths = materialItems
     .filter((i) => i.status === 'verified' && i.storagePath)
     .map((i) => i.storagePath!);
@@ -147,21 +305,11 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
     (i) => i.status === 'uploading'
   );
 
-  // Step 5
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [city, setCity] = useState('');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [preferredContact, setPreferredContact] = useState<
-    'WhatsApp' | 'Email' | 'Phone'
-  >('WhatsApp');
-
-  // Submission State
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [submittedRef, setSubmittedRef] = useState<string | null>(null);
-  const [backendMode, setBackendMode] = useState<string>('supabase');
+  const sizeConfig = SIZING_BY_PRODUCT[productType] || {
+    label: 'Size / Scale',
+    options: ['Petite / Delicate', 'Standard', 'Statement / Bold', 'Custom Fit'],
+  };
+  const conditionalConfig = CONDITIONAL_DETAIL_BY_PRODUCT[productType] || null;
 
   const toggleMaterial = (mat: string) => {
     setErrorMsg(null);
@@ -170,11 +318,19 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
     );
   };
 
+  const handleSelectProduct = (prodId: string) => {
+    setProductType(prodId);
+    const nextSizeCfg = SIZING_BY_PRODUCT[prodId];
+    setSize(nextSizeCfg ? nextSizeCfg.options[1] || nextSizeCfg.options[0] : 'Standard');
+    const nextCondCfg = CONDITIONAL_DETAIL_BY_PRODUCT[prodId];
+    setConditionalDetail(nextCondCfg ? nextCondCfg.options[0] : '');
+  };
+
   const validateCurrentStep = (): boolean => {
     setErrorMsg(null);
     if (step === 1) {
       if (materials.length === 0 && !customMaterial.trim()) {
-        setErrorMsg('Please select at least one material or enter your own.');
+        setErrorMsg('Please select at least one material or describe your own.');
         return false;
       }
       if (
@@ -221,13 +377,22 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
     setErrorMsg(null);
     setSubmitting(true);
     try {
+      const combinedInstructions = [
+        conditionalDetail ? `${conditionalConfig?.label || 'Detail'}: ${conditionalDetail}` : '',
+        specialInstructions.trim(),
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
       const payload = {
         materials,
         customMaterial: customMaterial.trim(),
         productType,
+        idempotencyKey: idempotencyKey || createDraftId(),
         customization: {
           colourPreference,
           colourHex,
@@ -237,7 +402,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
           personalText: personalText.trim(),
           logoPath: verifiedLogoItem?.storagePath,
           logoName: verifiedLogoItem?.name,
-          specialInstructions: specialInstructions.trim(),
+          specialInstructions: combinedInstructions,
         },
         uploadedImagePaths: verifiedMaterialPaths,
         referenceImagePaths: verifiedRefPaths,
@@ -257,13 +422,18 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Submission failed.');
+        throw new Error(data.error || 'Submission failed. Your values are preserved.');
       }
 
       setSubmittedRef(data.referenceNumber);
-      setBackendMode(data.backendMode || 'supabase');
+      setTrackingToken(data.trackingToken || null);
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -277,13 +447,32 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
 
   const resetWizard = () => {
     setSubmittedRef(null);
+    setTrackingToken(null);
     setStep(1);
     setMaterialItems([]);
     setReferenceItems([]);
     setLogoItems([]);
     setPersonalText('');
     setSpecialInstructions('');
+    setConditionalDetail('');
     setErrorMsg(null);
+    setIdempotencyKey(createDraftId());
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const copyTrackingCode = async () => {
+    if (!trackingToken) return;
+    try {
+      await navigator.clipboard.writeText(trackingToken);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const materialSummaryText = [...materials, customMaterial.trim()]
@@ -296,20 +485,34 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
       className="py-20 lg:py-28 bg-travertine/55 text-ink border-b border-gold/25"
     >
       <div className="mx-auto max-w-7xl px-5 sm:px-6 lg:px-10">
-        <div className="max-w-3xl space-y-3 mb-10">
-          <p className="font-mono text-[11px] uppercase tracking-[0.26em] text-gold-dark">
-            Custom Commission Studio
-          </p>
-          <h2 className="font-serif text-4xl sm:text-5xl text-teal-abyss leading-[1.06]">
-            YOUR WASTE.{' '}
-            <span className="italic text-gold-dark font-normal">
-              YOUR DESIGN.
-            </span>
-          </h2>
-          <p className="text-slate text-base leading-relaxed">
-            Have something you no longer use? Don&apos;t throw it away. Send it
-            to us, and let&apos;s transform it into something uniquely yours.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+          <div className="max-w-3xl space-y-3">
+            <p className="font-mono text-[11px] uppercase tracking-[0.26em] text-gold-dark">
+              Custom Commission Studio
+            </p>
+            <h2 className="font-serif text-4xl sm:text-5xl text-teal-abyss leading-[1.06]">
+              YOUR WASTE.{' '}
+              <span className="italic text-gold-dark font-normal">
+                YOUR DESIGN.
+              </span>
+            </h2>
+            <p className="text-slate text-base leading-relaxed">
+              Request-based bespoke craftsmanship. No payment is collected now—we
+              review your material suitability and send a tailored quotation first.
+            </p>
+          </div>
+          {!submittedRef && draftSavedAt && (
+            <div className="flex items-center gap-3 text-[11px] font-mono text-slate">
+              <span>Design draft saved ({draftSavedAt})</span>
+              <button
+                type="button"
+                onClick={resetWizard}
+                className="underline hover:text-teal-deep"
+              >
+                Clear Draft
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -317,7 +520,10 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
           <div className="lg:col-span-8 border border-teal-deep/20 bg-cream">
             {!submittedRef && (
               <div className="border-b border-teal-deep/15 px-5 sm:px-8 py-4 bg-ivory flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <nav
+                  aria-label="Customization steps"
+                  className="flex flex-wrap items-center gap-2 sm:gap-3"
+                >
                   {STEP_TITLES.map((label, idx) => {
                     const num = idx + 1;
                     const active = step === num;
@@ -327,9 +533,10 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                         key={label}
                         type="button"
                         onClick={() => {
-                          if (num < step) setStep(num);
+                          if (num <= step) setStep(num);
                         }}
                         disabled={num > step}
+                        aria-current={active ? 'step' : undefined}
                         className={`flex items-center gap-1.5 text-[11px] uppercase tracking-[0.16em] ${
                           active
                             ? 'text-teal-deep font-semibold'
@@ -353,7 +560,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                       </button>
                     );
                   })}
-                </div>
+                </nav>
                 <span className="font-mono text-[11px] uppercase tracking-[0.18em] text-slate">
                   Step 0{step} / 06
                 </span>
@@ -367,43 +574,84 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                     <CheckCircle2 className="w-6 h-6" />
                   </div>
                   <p className="font-mono text-[11px] uppercase tracking-[0.22em] text-gold-dark">
-                    Creation Request Saved
+                    Request Submitted Successfully
                   </p>
                   <h3 className="font-serif text-3xl sm:text-4xl text-teal-abyss">
                     Thank you, {fullName}.
                   </h3>
-                  <div className="inline-block border border-gold/50 bg-ivory px-6 py-3">
-                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-slate">
-                      Reference Number
-                    </p>
-                    <p className="font-mono text-xl font-bold text-teal-deep mt-1">
-                      {submittedRef}
-                    </p>
-                  </div>
-                  <p className="text-sm text-slate leading-relaxed">
-                    Our studio team will review your submitted material photos
-                    and preferences for suitability, then reach out via{' '}
-                    <strong className="text-teal-deep">{preferredContact}</strong>{' '}
-                    with feasibility, pricing, and next steps.
-                  </p>
-                  {backendMode !== 'supabase' && (
-                    <p className="text-xs text-gold-dark">
-                      Stored via local studio storage fallback (configure
-                      Supabase env vars for PostgreSQL &amp; private bucket).
-                    </p>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={resetWizard}
-                    className="border border-teal-deep px-7 py-3 text-xs uppercase tracking-[0.2em] text-teal-deep hover:bg-teal-deep hover:text-ivory transition-colors"
-                  >
-                    Start Another Request
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-left">
+                    <div className="border border-gold/50 bg-ivory p-4">
+                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate">
+                        Order Reference
+                      </p>
+                      <p className="font-mono text-lg font-bold text-teal-deep mt-1">
+                        {submittedRef}
+                      </p>
+                    </div>
+
+                    {trackingToken && (
+                      <div className="border border-teal-deep/30 bg-ivory p-4">
+                        <div className="flex items-center justify-between">
+                          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-gold-dark">
+                            Private Tracking Code
+                          </p>
+                          <button
+                            type="button"
+                            onClick={copyTrackingCode}
+                            className="inline-flex items-center gap-1 font-mono text-[10px] text-teal-deep hover:text-gold-dark"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedToken ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        <p className="font-mono text-xs font-bold text-teal-abyss mt-1.5 break-all">
+                          {trackingToken}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-slate flex items-center justify-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-teal-deep shrink-0" />
+                    Save your private tracking code—it is shown only once for your
+                    privacy.
+                  </p>
+
+                  <p className="text-sm text-slate leading-relaxed">
+                    Our studio team will inspect your material details and reach
+                    out via{' '}
+                    <strong className="text-teal-deep">{preferredContact}</strong>{' '}
+                    with feasibility, a custom quotation, and next steps. No
+                    timeline or price is locked until approved by you.
+                  </p>
+
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                    <Link
+                      href={
+                        trackingToken
+                          ? `/track?ref=${encodeURIComponent(
+                              submittedRef
+                            )}&token=${encodeURIComponent(trackingToken)}`
+                          : `/track?ref=${encodeURIComponent(submittedRef)}`
+                      }
+                      className="inline-flex items-center gap-2 bg-teal-deep text-ivory px-6 py-3 text-xs uppercase tracking-[0.2em] font-semibold hover:bg-gold hover:text-teal-abyss transition-colors"
+                    >
+                      Track This Request
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={resetWizard}
+                      className="border border-teal-deep px-6 py-3 text-xs uppercase tracking-[0.2em] text-teal-deep hover:bg-teal-deep hover:text-ivory transition-colors"
+                    >
+                      Start Another Request
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-8">
-                  {/* STEP 1 */}
+                  {/* STEP 1 — Visual Material Selection Cards */}
                   {step === 1 && (
                     <div className="space-y-6">
                       <div>
@@ -411,46 +659,55 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           What Material Do You Have?
                         </h3>
                         <p className="text-sm text-slate mt-1">
-                          Select one or more discarded materials you&apos;d like
-                          to transform.
+                          Select one or more discarded materials to transform.
                         </p>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                         {MATERIAL_OPTIONS.map((item) => {
                           const selected = materials.includes(item.id);
                           return (
                             <button
                               key={item.id}
                               type="button"
+                              aria-pressed={selected}
                               onClick={() => toggleMaterial(item.id)}
-                              className={`text-left p-4 border transition-colors ${
+                              className={`text-left border overflow-hidden transition-colors flex flex-col ${
                                 selected
-                                  ? 'border-teal-deep bg-teal-deep text-ivory'
+                                  ? 'border-teal-deep bg-teal-deep text-ivory ring-1 ring-gold'
                                   : 'border-teal-deep/20 bg-ivory hover:border-teal-deep'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-serif text-xl">
+                              <div className="relative h-28 w-full bg-travertine">
+                                <Image
+                                  src={item.image}
+                                  alt={item.label}
+                                  fill
+                                  sizes="(max-width: 640px) 100vw, 240px"
+                                  className="object-cover"
+                                />
+                                <span
+                                  className={`absolute top-2 right-2 w-6 h-6 border flex items-center justify-center ${
+                                    selected
+                                      ? 'border-gold bg-gold text-teal-abyss'
+                                      : 'border-ivory/70 bg-teal-abyss/50 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </span>
+                              </div>
+                              <div className="p-3.5 space-y-1">
+                                <span className="font-serif text-lg block leading-tight">
                                   {item.label}
                                 </span>
                                 <span
-                                  className={`w-5 h-5 border flex items-center justify-center shrink-0 ${
-                                    selected
-                                      ? 'border-gold bg-gold text-teal-abyss'
-                                      : 'border-teal-deep/30'
+                                  className={`text-[11px] leading-snug block ${
+                                    selected ? 'text-ivory/80' : 'text-slate'
                                   }`}
                                 >
-                                  {selected && <Check className="w-3.5 h-3.5" />}
+                                  {item.note}
                                 </span>
                               </div>
-                              <p
-                                className={`text-xs mt-1.5 leading-relaxed ${
-                                  selected ? 'text-ivory/80' : 'text-slate'
-                                }`}
-                              >
-                                {item.note}
-                              </p>
                             </button>
                           );
                         })}
@@ -468,39 +725,59 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           type="text"
                           value={customMaterial}
                           onChange={(e) => setCustomMaterial(e.target.value)}
-                          placeholder="e.g., Old blue denim jeans, cotton fabric scraps, tinted bottles..."
-                          className="w-full border border-teal-deep/25 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                          placeholder="e.g., Broken jewellery clasps, coloured bottle caps, denim offcuts..."
+                          className="w-full border border-teal-deep/25 bg-ivory px-4 py-3 text-sm"
                         />
                       </div>
                     </div>
                   )}
 
-                  {/* STEP 2 */}
+                  {/* STEP 2 — Product Selection with Real Photography */}
                   {step === 2 && (
                     <div className="space-y-6">
                       <div>
                         <h3 className="font-serif text-3xl text-teal-abyss">
                           What Would You Like To Create?
                         </h3>
+                        <p className="text-sm text-slate mt-1">
+                          Choose a launch object or request a custom creation.
+                        </p>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
                         {PRODUCT_OPTIONS.map((option) => {
-                          const selected = productType === option;
+                          const selected = productType === option.id;
                           return (
                             <button
-                              key={option}
+                              key={option.id}
                               type="button"
-                              onClick={() => setProductType(option)}
-                              className={`p-4 border text-left transition-colors ${
+                              aria-pressed={selected}
+                              onClick={() => handleSelectProduct(option.id)}
+                              className={`border overflow-hidden text-left transition-colors flex flex-col ${
                                 selected
-                                  ? 'border-teal-deep bg-teal-deep text-ivory'
+                                  ? 'border-teal-deep bg-teal-deep text-ivory ring-1 ring-gold'
                                   : 'border-teal-deep/20 bg-ivory hover:border-teal-deep text-teal-abyss'
                               }`}
                             >
-                              <span className="font-serif text-xl block">
-                                {option}
-                              </span>
+                              {option.image && (
+                                <div className="relative h-24 w-full bg-travertine">
+                                  <Image
+                                    src={option.image}
+                                    alt={option.label}
+                                    fill
+                                    sizes="(max-width: 640px) 50vw, 200px"
+                                    className="object-cover"
+                                  />
+                                </div>
+                              )}
+                              <div className="p-3.5 flex items-center justify-between gap-2">
+                                <span className="font-serif text-lg leading-tight">
+                                  {option.label}
+                                </span>
+                                {selected && (
+                                  <Check className="w-4 h-4 text-gold shrink-0" />
+                                )}
+                              </div>
                             </button>
                           );
                         })}
@@ -508,7 +785,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                     </div>
                   )}
 
-                  {/* STEP 3 */}
+                  {/* STEP 3 — Product-Specific Conditional Customization & Sizing */}
                   {step === 3 && (
                     <div className="space-y-6">
                       <div>
@@ -519,7 +796,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
 
                       <div>
                         <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-2.5">
-                          Colour Preference
+                          Interactive Colour Swatches
                         </p>
                         <div className="flex flex-wrap gap-2.5">
                           {COLOUR_SWATCHES.map((swatch) => {
@@ -528,6 +805,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                               <button
                                 key={swatch.name}
                                 type="button"
+                                aria-pressed={active}
                                 onClick={() => {
                                   setColourPreference(swatch.name);
                                   setColourHex(swatch.hex);
@@ -539,7 +817,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                                 }`}
                               >
                                 <span
-                                  className="w-3.5 h-3.5 rounded-full border border-teal-deep/30"
+                                  className="w-4 h-4 rounded-full border border-teal-deep/30"
                                   style={{ backgroundColor: swatch.hex }}
                                 />
                                 {swatch.name}
@@ -550,6 +828,50 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label
+                            htmlFor="sizeSelect"
+                            className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
+                          >
+                            {sizeConfig.label}
+                          </label>
+                          <select
+                            id="sizeSelect"
+                            value={size}
+                            onChange={(e) => setSize(e.target.value)}
+                            className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
+                          >
+                            {sizeConfig.options.map((sz) => (
+                              <option key={sz} value={sz}>
+                                {sz}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {conditionalConfig && (
+                          <div>
+                            <label
+                              htmlFor="conditionalSelect"
+                              className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
+                            >
+                              {conditionalConfig.label}
+                            </label>
+                            <select
+                              id="conditionalSelect"
+                              value={conditionalDetail || conditionalConfig.options[0]}
+                              onChange={(e) => setConditionalDetail(e.target.value)}
+                              className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
+                            >
+                              {conditionalConfig.options.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+
                         <div>
                           <label
                             htmlFor="designStyle"
@@ -591,45 +913,24 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                             ))}
                           </select>
                         </div>
+                      </div>
 
-                        <div>
-                          <label
-                            htmlFor="sizeSelect"
-                            className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
-                          >
-                            Size / Scale
-                          </label>
-                          <select
-                            id="sizeSelect"
-                            value={size}
-                            onChange={(e) => setSize(e.target.value)}
-                            className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
-                          >
-                            {SIZES.map((sz) => (
-                              <option key={sz} value={sz}>
-                                {sz}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="personalText"
-                            className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
-                          >
-                            Personalization Text / Initials
-                          </label>
-                          <input
-                            id="personalText"
-                            type="text"
-                            maxLength={24}
-                            value={personalText}
-                            onChange={(e) => setPersonalText(e.target.value)}
-                            placeholder="e.g., S.K. or 2026"
-                            className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
-                          />
-                        </div>
+                      <div>
+                        <label
+                          htmlFor="personalText"
+                          className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
+                        >
+                          Personalization Text / Initials (Optional)
+                        </label>
+                        <input
+                          id="personalText"
+                          type="text"
+                          maxLength={24}
+                          value={personalText}
+                          onChange={(e) => setPersonalText(e.target.value)}
+                          placeholder="e.g., S.K. or 2026"
+                          className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
+                        />
                       </div>
 
                       <FileUploadZone
@@ -663,17 +964,15 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           id="specialInstructions"
                           rows={2}
                           value={specialInstructions}
-                          onChange={(e) =>
-                            setSpecialInstructions(e.target.value)
-                          }
-                          placeholder="Share ring size, wrist measurement, or story behind your material..."
+                          onChange={(e) => setSpecialInstructions(e.target.value)}
+                          placeholder="Share custom measurements or the story behind your material..."
                           className="w-full border border-teal-deep/25 bg-ivory px-3.5 py-2.5 text-sm"
                         />
                       </div>
                     </div>
                   )}
 
-                  {/* STEP 4 */}
+                  {/* STEP 4 — Material Photographs */}
                   {step === 4 && (
                     <div className="space-y-6">
                       <div>
@@ -698,7 +997,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                     </div>
                   )}
 
-                  {/* STEP 5 */}
+                  {/* STEP 5 — Customer Details (never saved to localStorage) */}
                   {step === 5 && (
                     <div className="space-y-5">
                       <div>
@@ -706,8 +1005,8 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           Customer Details
                         </h3>
                         <p className="text-sm text-slate mt-1">
-                          Your contact details remain private and are never
-                          shared publicly.
+                          Your personal information is not saved in browser drafts
+                          and is never shared publicly.
                         </p>
                       </div>
 
@@ -722,6 +1021,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           <input
                             id="wwFullName"
                             type="text"
+                            autoComplete="name"
                             value={fullName}
                             onChange={(e) => setFullName(e.target.value)}
                             placeholder="Aarav Mehta"
@@ -739,6 +1039,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           <input
                             id="wwEmail"
                             type="email"
+                            autoComplete="email"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             placeholder="aarav@example.com"
@@ -756,6 +1057,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           <input
                             id="wwPhone"
                             type="tel"
+                            autoComplete="tel"
                             value={phone}
                             onChange={(e) => setPhone(e.target.value)}
                             placeholder="+91 98XXX XXXXX"
@@ -773,6 +1075,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           <input
                             id="wwCity"
                             type="text"
+                            autoComplete="address-level2"
                             value={city}
                             onChange={(e) => setCity(e.target.value)}
                             placeholder="Bengaluru"
@@ -791,6 +1094,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                         <input
                           id="wwAddress"
                           type="text"
+                          autoComplete="street-address"
                           value={deliveryAddress}
                           onChange={(e) => setDeliveryAddress(e.target.value)}
                           placeholder="Street, apartment, postal code"
@@ -808,6 +1112,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                               <button
                                 key={method}
                                 type="button"
+                                aria-pressed={preferredContact === method}
                                 onClick={() => setPreferredContact(method)}
                                 className={`px-4 py-2 border text-xs uppercase tracking-[0.16em] ${
                                   preferredContact === method
@@ -824,21 +1129,21 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                     </div>
                   )}
 
-                  {/* STEP 6 */}
+                  {/* STEP 6 — Review & Quotation Notice */}
                   {step === 6 && (
                     <div className="space-y-5">
                       <div>
                         <h3 className="font-serif text-3xl text-teal-abyss">
-                          Review &amp; Submit
+                          Review Your Request
                         </h3>
                         <p className="text-sm text-slate mt-1">
-                          This is a bespoke request—no payment is taken now. Our
-                          studio will confirm material feasibility and quote
-                          first.
+                          Quotation-based request: no payment is collected today.
+                          Final pricing and craft timeline are shared after our
+                          studio reviews your materials.
                         </p>
                       </div>
 
-                      <div className="border border-teal-deep/20 bg-ivory p-5 space-y-2 text-sm">
+                      <div className="border border-teal-deep/20 bg-ivory p-5 space-y-2.5 text-sm">
                         <p>
                           <span className="text-slate">Materials:</span>{' '}
                           <strong>{materialSummaryText}</strong>
@@ -852,6 +1157,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                           <strong>
                             {colourPreference} · {designStyle} · {pattern} ·{' '}
                             {size}
+                            {conditionalDetail ? ` · ${conditionalDetail}` : ''}
                           </strong>
                         </p>
                         {personalText && (
@@ -863,13 +1169,17 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                         <p>
                           <span className="text-slate">Uploaded Files:</span>{' '}
                           <strong>
-                            {totalVerifiedUploads} verified ({verifiedMaterialPaths.length} material, {verifiedRefPaths.length} reference, {verifiedLogoItem ? 1 : 0} logo)
+                            {totalVerifiedUploads} verified (
+                            {verifiedMaterialPaths.length} material,{' '}
+                            {verifiedRefPaths.length} reference,{' '}
+                            {verifiedLogoItem ? 1 : 0} logo)
                           </strong>
                         </p>
                         <p>
                           <span className="text-slate">Customer:</span>{' '}
                           <strong>
-                            {fullName} ({email}, {phone}, {city})
+                            {fullName} ({email}, {phone}, {city}) via{' '}
+                            {preferredContact}
                           </strong>
                         </p>
                       </div>
@@ -927,7 +1237,7 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                       <button
                         type="button"
                         onClick={handleSubmit}
-                        disabled={submitting}
+                        disabled={submitting || uploadingFiles}
                         className="inline-flex items-center gap-2 bg-gold text-teal-abyss px-7 py-4 text-xs uppercase tracking-[0.2em] font-semibold hover:bg-teal-deep hover:text-ivory transition-colors disabled:opacity-60"
                       >
                         {submitting
@@ -941,14 +1251,14 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
             </div>
           </div>
 
-          {/* Right Live Order Sheet Summary */}
+          {/* Right Live Studio Order Sheet */}
           <aside className="lg:col-span-4 lg:sticky lg:top-24 border border-teal-deep/20 bg-ivory p-5 sm:p-6 space-y-5">
             <div className="border-b border-teal-deep/15 pb-3 flex items-center justify-between">
               <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-gold-dark">
                 Studio Order Sheet
               </span>
               <span className="font-mono text-[10px] text-slate">
-                Request-Based
+                Quotation-Based
               </span>
             </div>
 
@@ -972,26 +1282,43 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
                 </dd>
               </div>
               <div className="flex justify-between gap-4 border-b border-teal-deep/10 pb-2">
-                <dt className="text-slate">Style / Pattern</dt>
+                <dt className="text-slate">Size</dt>
                 <dd className="text-right font-medium text-teal-abyss">
-                  {designStyle} · {pattern}
+                  {size}
                 </dd>
               </div>
+              {conditionalDetail && (
+                <div className="flex justify-between gap-4 border-b border-teal-deep/10 pb-2">
+                  <dt className="text-slate">
+                    {conditionalConfig?.label || 'Specification'}
+                  </dt>
+                  <dd className="text-right font-medium text-teal-abyss">
+                    {conditionalDetail}
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between gap-4 border-b border-teal-deep/10 pb-2">
                 <dt className="text-slate">Uploads</dt>
                 <dd className="text-right font-medium text-teal-abyss">
                   {totalVerifiedUploads} verified
                 </dd>
               </div>
-              {fullName && (
-                <div className="flex justify-between gap-4">
-                  <dt className="text-slate">Client</dt>
-                  <dd className="text-right font-medium text-teal-abyss">
-                    {fullName}
-                  </dd>
-                </div>
-              )}
+              <div className="flex justify-between gap-4 pt-1">
+                <dt className="text-slate">Pricing</dt>
+                <dd className="text-right text-xs text-gold-dark font-medium">
+                  Custom quote after review
+                </dd>
+              </div>
             </dl>
+
+            <div className="pt-3 border-t border-teal-deep/10">
+              <Link
+                href="/track"
+                className="text-xs font-mono uppercase tracking-[0.16em] text-teal-deep hover:text-gold-dark underline"
+              >
+                Already submitted? Track order →
+              </Link>
+            </div>
           </aside>
         </div>
       </div>
