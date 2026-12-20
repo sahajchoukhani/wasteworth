@@ -666,15 +666,6 @@ export async function saveCustomRequest(
   const sb = getSupabaseAdmin();
 
   if (sb) {
-    const customerId = await upsertCustomer(
-      payload.customer.fullName,
-      payload.customer.email,
-      payload.customer.phone,
-      payload.customer.city,
-      payload.customer.deliveryAddress,
-      payload.customer.preferredContact
-    );
-
     const safePaths = payload.uploadedImagePaths.filter(isSafeStoragePath);
     const safeRefPaths = (payload.referenceImagePaths || []).filter(
       isSafeStoragePath
@@ -712,12 +703,21 @@ export async function saveCustomRequest(
       }
     }
 
-    // Verify all referenced private assets exist and are not already attached to another record
+    // Verify all referenced private assets BEFORE upserting customer so rejected requests leave zero DB traces
     const pathsToLink = await assertClaimablePrivateAssets(sb, [
       ...safePaths,
       ...safeRefPaths,
       ...(safeLogoPath ? [safeLogoPath] : []),
     ]);
+
+    const customerId = await upsertCustomer(
+      payload.customer.fullName,
+      payload.customer.email,
+      payload.customer.phone,
+      payload.customer.city,
+      payload.customer.deliveryAddress,
+      payload.customer.preferredContact
+    );
 
     const { data, error } = await sb
       .from('customization_requests')
@@ -1078,6 +1078,15 @@ export async function saveDecorEnquiry(
   const sb = getSupabaseAdmin();
 
   if (sb) {
+    const safeLogoPath = isSafeStoragePath(payload.logoPath)
+      ? payload.logoPath
+      : null;
+
+    // Verify asset claimability BEFORE upserting customer so rejected enquiries leave zero DB traces
+    if (safeLogoPath) {
+      await assertClaimablePrivateAssets(sb, [safeLogoPath]);
+    }
+
     const customerId = await upsertCustomer(
       payload.contactName,
       payload.email,
@@ -1086,13 +1095,6 @@ export async function saveDecorEnquiry(
       '',
       'Email'
     );
-    const safeLogoPath = isSafeStoragePath(payload.logoPath)
-      ? payload.logoPath
-      : null;
-
-    if (safeLogoPath) {
-      await assertClaimablePrivateAssets(sb, [safeLogoPath]);
-    }
 
     const { data, error } = await sb
       .from('decor_enquiries')
