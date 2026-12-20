@@ -8,6 +8,7 @@ import { RequestStatus } from '@/types/wasteworth';
 const VALID_STATUSES: RequestStatus[] = [
   'NEW',
   'UNDER_REVIEW',
+  'QUOTED',
   'ACCEPTED',
   'REJECTED',
   'IN_PRODUCTION',

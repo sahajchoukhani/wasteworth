@@ -7,6 +7,7 @@ import {
   listCustomRequestsWithSignedUrls,
   saveCustomRequest,
 } from '@/lib/storage';
+import { generateTrackingToken, hashTrackingToken } from '@/lib/tracking';
 import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
@@ -97,11 +98,16 @@ export async function POST(req: NextRequest) {
     const logoPath = isSafeStoragePath(body.customization?.logoPath)
       ? body.customization.logoPath
       : undefined;
+    const idempotencyKey = sanitizeText(body.idempotencyKey, 80) || undefined;
+    const trackingToken = generateTrackingToken();
+    const trackingTokenHash = hashTrackingToken(trackingToken);
 
     const saved = await saveCustomRequest({
       materials,
       customMaterial,
       productType,
+      trackingTokenHash,
+      idempotencyKey,
       customization: {
         colourPreference:
           sanitizeText(body.customization?.colourPreference, 80) ||
@@ -139,6 +145,7 @@ export async function POST(req: NextRequest) {
       {
         success: true,
         referenceNumber: saved.referenceNumber,
+        trackingToken,
         request: saved,
         backendMode: getBackendMode(),
       },

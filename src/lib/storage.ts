@@ -9,9 +9,11 @@ import {
   isSafeStoragePath,
   UploadFolder,
 } from './validation';
+import { hashTrackingToken, safeEqual } from './tracking';
 import {
   CustomCreationRequest,
   DecorEnquiry,
+  ORDER_STATUS_LABELS,
   ProductCategory,
   ProductItem,
   RequestStatus,
@@ -558,6 +560,35 @@ export async function saveCustomRequest(
       ? payload.customization.logoPath
       : null;
 
+    // Idempotency guard: return existing row if the same submission key was already saved
+    if (payload.idempotencyKey) {
+      const { data: dup } = await sb
+        .from('customization_requests')
+        .select('*')
+        .eq('idempotency_key', payload.idempotencyKey)
+        .maybeSingle();
+      if (dup) {
+        return {
+          id: dup.id,
+          referenceNumber: dup.reference_number,
+          createdAt: dup.created_at,
+          updatedAt: dup.updated_at,
+          status: dup.status as RequestStatus,
+          adminNotes: dup.admin_notes || '',
+          estimatedPrice: dup.estimated_price ?? null,
+          finalQuotedPrice: dup.final_quoted_price ?? null,
+          materials: dup.material_types || [],
+          customMaterial: dup.custom_material || '',
+          productType: dup.product_category,
+          customization: payload.customization,
+          uploadedImagePaths: dup.uploaded_image_paths || [],
+          referenceImagePaths: dup.reference_image_paths || [],
+          uploadedImages: payload.uploadedImages,
+          customer: payload.customer,
+        };
+      }
+    }
+
     const { data, error } = await sb
       .from('customization_requests')
       .insert({
@@ -581,6 +612,8 @@ export async function saveCustomRequest(
         uploaded_image_paths: safePaths,
         reference_image_paths: safeRefPaths,
         logo_path: safeLogoPath,
+        tracking_token_hash: payload.trackingTokenHash || null,
+        idempotency_key: payload.idempotencyKey || null,
         status: 'NEW',
       })
       .select('*')
@@ -714,6 +747,127 @@ export async function listCustomRequestsWithSignedUrls(): Promise<
       };
     })
   );
+}
+
+export async function trackCustomerOrder(
+  referenceNumber: string,
+  verification: { token?: string; email?: string }
+): Promise<{
+  referenceNumber: string;
+  status: RequestStatus;
+  statusLabel: string;
+  productType: string;
+  materials: string[];
+  colourPreference: string;
+  designStyle: string;
+  pattern: string;
+  size: string;
+  personalText: string;
+  estimatedPrice: number | null;
+  finalQuotedPrice: number | null;
+  assetCount: number;
+  createdAt: string;
+  updatedAt: string;
+} | null> {
+  const normalizedRef = referenceNumber.trim().toUpperCase();
+  const sb = getSupabaseAdmin();
+
+  let row: {
+    reference_number: string;
+    email: string;
+    tracking_token_hash?: string | null;
+    status: RequestStatus;
+    product_category: string;
+    material_types: string[];
+    colour_preference: string;
+    design_style: string;
+    pattern: string;
+    size: string;
+    personalization_text: string;
+    estimated_price: number | null;
+    final_quoted_price: number | null;
+    uploaded_image_paths: string[];
+    reference_image_paths?: string[];
+    logo_path?: string | null;
+    created_at: string;
+    updated_at: string;
+  } | null = null;
+
+  if (sb) {
+    const { data, error } = await sb
+      .from('customization_requests')
+      .select(
+        'reference_number, email, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
+      )
+      .eq('reference_number', normalizedRef)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    row = data as typeof row;
+  } else {
+    const local = readLocalDevStore().requests.find(
+      (r) => r.referenceNumber.toUpperCase() === normalizedRef
+    );
+    if (local) {
+      row = {
+        reference_number: local.referenceNumber,
+        email: local.customer.email,
+        tracking_token_hash: local.trackingTokenHash || null,
+        status: local.status,
+        product_category: local.productType,
+        material_types: local.materials,
+        colour_preference: local.customization.colourPreference,
+        design_style: local.customization.designStyle,
+        pattern: local.customization.pattern,
+        size: local.customization.size,
+        personalization_text: local.customization.personalText,
+        estimated_price: local.estimatedPrice,
+        final_quoted_price: local.finalQuotedPrice,
+        uploaded_image_paths: local.uploadedImagePaths || [],
+        reference_image_paths: local.referenceImagePaths || [],
+        logo_path: local.customization.logoPath || null,
+        created_at: local.createdAt,
+        updated_at: local.updatedAt,
+      };
+    }
+  }
+
+  if (!row) return null;
+
+  const tokenOk =
+    Boolean(verification.token) &&
+    Boolean(row.tracking_token_hash) &&
+    safeEqual(hashTrackingToken(verification.token!), row.tracking_token_hash!);
+
+  const emailOk =
+    Boolean(verification.email) &&
+    safeEqual(verification.email!.trim().toLowerCase(), row.email.trim().toLowerCase());
+
+  if (!tokenOk && !emailOk) {
+    return null;
+  }
+
+  const assetCount =
+    (row.uploaded_image_paths?.length || 0) +
+    (row.reference_image_paths?.length || 0) +
+    (row.logo_path ? 1 : 0);
+
+  return {
+    referenceNumber: row.reference_number,
+    status: row.status,
+    statusLabel: ORDER_STATUS_LABELS[row.status] || row.status,
+    productType: row.product_category,
+    materials: row.material_types || [],
+    colourPreference: row.colour_preference || '',
+    designStyle: row.design_style || '',
+    pattern: row.pattern || '',
+    size: row.size || '',
+    personalText: row.personalization_text || '',
+    estimatedPrice: row.estimated_price ?? null,
+    finalQuotedPrice: row.final_quoted_price ?? null,
+    assetCount,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 export async function updateCustomRequest(
