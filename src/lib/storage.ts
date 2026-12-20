@@ -896,7 +896,7 @@ export async function listCustomRequestsWithSignedUrls(): Promise<
 
 export async function trackCustomerOrder(
   referenceNumber: string,
-  verification: { token?: string; email?: string }
+  verification: { token: string }
 ): Promise<{
   referenceNumber: string;
   status: RequestStatus;
@@ -915,11 +915,13 @@ export async function trackCustomerOrder(
   updatedAt: string;
 } | null> {
   const normalizedRef = referenceNumber.trim().toUpperCase();
+  const normalizedToken = verification.token.trim().toUpperCase();
+  if (!normalizedRef || !normalizedToken) return null;
+
   const sb = getSupabaseAdmin();
 
   let row: {
     reference_number: string;
-    email: string;
     tracking_token_hash?: string | null;
     status: RequestStatus;
     product_category: string;
@@ -942,7 +944,7 @@ export async function trackCustomerOrder(
     const { data, error } = await sb
       .from('customization_requests')
       .select(
-        'reference_number, email, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
+        'reference_number, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
       )
       .eq('reference_number', normalizedRef)
       .maybeSingle();
@@ -955,7 +957,6 @@ export async function trackCustomerOrder(
     if (local) {
       row = {
         reference_number: local.referenceNumber,
-        email: local.customer.email,
         tracking_token_hash: local.trackingTokenHash || null,
         status: local.status,
         product_category: local.productType,
@@ -976,18 +977,13 @@ export async function trackCustomerOrder(
     }
   }
 
-  if (!row) return null;
+  if (!row || !row.tracking_token_hash) return null;
 
-  const tokenOk =
-    Boolean(verification.token) &&
-    Boolean(row.tracking_token_hash) &&
-    safeEqual(hashTrackingToken(verification.token!), row.tracking_token_hash!);
-
-  const emailOk =
-    Boolean(verification.email) &&
-    safeEqual(verification.email!.trim().toLowerCase(), row.email.trim().toLowerCase());
-
-  if (!tokenOk && !emailOk) {
+  const tokenOk = safeEqual(
+    hashTrackingToken(normalizedToken),
+    row.tracking_token_hash
+  );
+  if (!tokenOk) {
     return null;
   }
 

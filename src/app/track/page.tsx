@@ -45,51 +45,45 @@ function TrackOrderContent() {
   const [referenceNumber, setReferenceNumber] = useState(
     params.get('ref') || ''
   );
-  const [mode, setMode] = useState<'token' | 'email'>('token');
   const [trackingToken, setTrackingToken] = useState(params.get('token') || '');
-  const [email, setEmail] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [order, setOrder] = useState<TrackedOrder | null>(null);
 
-  const performLookup = useCallback(
-    async (refVal: string, tokenVal: string, emailVal: string) => {
-      setErrorMsg(null);
-      setOrder(null);
-      setLoading(true);
-      try {
-        const res = await fetch('/api/track', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            referenceNumber: refVal.trim(),
-            trackingToken: mode === 'token' ? tokenVal.trim() : undefined,
-            email: mode === 'email' ? emailVal.trim() : undefined,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(data.error || 'Could not locate this order.');
-        }
-        setOrder(data.order);
-      } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to track order.'
-        );
-      } finally {
-        setLoading(false);
+  const performLookup = useCallback(async (refVal: string, tokenVal: string) => {
+    setErrorMsg(null);
+    setOrder(null);
+    setLoading(true);
+    try {
+      const res = await fetch('/api/track', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referenceNumber: refVal.trim(),
+          trackingToken: tokenVal.trim().toUpperCase(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not locate this order.');
       }
-    },
-    [mode]
-  );
+      setOrder(data.order);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to track order.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const refParam = params.get('ref');
     const tokParam = params.get('token');
     if (refParam && tokParam) {
       const id = setTimeout(() => {
-        void performLookup(refParam, tokParam, '');
+        void performLookup(refParam, tokParam);
       }, 0);
       return () => clearTimeout(id);
     }
@@ -98,7 +92,7 @@ function TrackOrderContent() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void performLookup(referenceNumber, trackingToken, email);
+    void performLookup(referenceNumber, trackingToken);
   };
 
   const currentStepIdx = order ? TIMELINE_STEPS.indexOf(order.status) : -1;
@@ -127,9 +121,9 @@ function TrackOrderContent() {
             Track Your Creation Request
           </h1>
           <p className="text-sm text-slate max-w-xl mx-auto leading-relaxed">
-            For your privacy, an order reference number alone cannot expose
-            personal details. Verify with your private tracking code or the
-            email used on submission.
+            For your privacy, both your order reference number and your private
+            24-character tracking code from submission are required. If you
+            misplaced your code, contact WasteWorth directly.
           </p>
         </div>
 
@@ -155,68 +149,25 @@ function TrackOrderContent() {
             />
           </div>
 
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setMode('token')}
-              className={`flex-1 py-2 border text-xs uppercase tracking-[0.16em] ${
-                mode === 'token'
-                  ? 'bg-teal-deep text-ivory border-teal-deep'
-                  : 'bg-ivory text-teal-deep border-teal-deep/25'
-              }`}
+          <div>
+            <label
+              htmlFor="trackToken"
+              className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
             >
-              Private Tracking Code
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('email')}
-              className={`flex-1 py-2 border text-xs uppercase tracking-[0.16em] ${
-                mode === 'email'
-                  ? 'bg-teal-deep text-ivory border-teal-deep'
-                  : 'bg-ivory text-teal-deep border-teal-deep/25'
-              }`}
-            >
-              Submission Email
-            </button>
+              Private Tracking Code *
+            </label>
+            <input
+              id="trackToken"
+              type="text"
+              required
+              minLength={24}
+              maxLength={24}
+              value={trackingToken}
+              onChange={(e) => setTrackingToken(e.target.value.toUpperCase())}
+              placeholder="24-character code from your confirmation screen"
+              className="w-full border border-teal-deep/25 bg-ivory px-4 py-3 text-sm font-mono uppercase focus:outline-none focus:border-teal-deep"
+            />
           </div>
-
-          {mode === 'token' ? (
-            <div>
-              <label
-                htmlFor="trackToken"
-                className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
-              >
-                Private Tracking Code *
-              </label>
-              <input
-                id="trackToken"
-                type="text"
-                required
-                value={trackingToken}
-                onChange={(e) => setTrackingToken(e.target.value)}
-                placeholder="24-character code from your confirmation screen"
-                className="w-full border border-teal-deep/25 bg-ivory px-4 py-3 text-sm font-mono focus:outline-none focus:border-teal-deep"
-              />
-            </div>
-          ) : (
-            <div>
-              <label
-                htmlFor="trackEmail"
-                className="block font-mono text-[10px] uppercase tracking-[0.18em] text-teal-deep mb-1.5"
-              >
-                Email Address Used on Submission *
-              </label>
-              <input
-                id="trackEmail"
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full border border-teal-deep/25 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
-              />
-            </div>
-          )}
 
           {errorMsg && (
             <div

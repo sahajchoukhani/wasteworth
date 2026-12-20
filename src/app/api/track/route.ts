@@ -1,14 +1,24 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { SupabaseConfigError } from '@/lib/env';
-import { checkRateLimit, sanitizeText } from '@/lib/rateLimit';
+import { checkRateLimitDistributed, sanitizeText } from '@/lib/rateLimit';
 import { trackCustomerOrder } from '@/lib/storage';
 
+const TRACKING_TOKEN_RE = /^[A-F0-9]{24}$/;
+
 export async function POST(req: NextRequest) {
-  const limit = checkRateLimit(req, 'order-track', 12, 60_000);
-  if (!limit.allowed) {
+  const ipLimit = await checkRateLimitDistributed(
+    req,
+    'order-track',
+    8,
+    60_000
+  );
+  if (!ipLimit.allowed) {
     return NextResponse.json(
-      { error: `Too many tracking requests. Retry in ${limit.retryAfterSec}s.` },
-      { status: 429 }
+      { error: `Too many tracking requests. Retry in ${ipLimit.retryAfterSec}s.` },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(ipLimit.retryAfterSec) },
+      }
     );
   }
 
@@ -20,8 +30,7 @@ export async function POST(req: NextRequest) {
     };
 
     const referenceNumber = sanitizeText(body.referenceNumber, 40).toUpperCase();
-    const trackingToken = sanitizeText(body.trackingToken, 64);
-    const email = sanitizeText(body.email, 160).toLowerCase();
+    const trackingToken = sanitizeText(body.trackingToken, 64).toUpperCase();
 
     if (!referenceNumber) {
       return NextResponse.json(
@@ -30,19 +39,48 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!trackingToken && !email) {
+    // Explicitly reject email-only or missing-token lookups: only the private high-entropy token authorizes access.
+    if (!trackingToken) {
       return NextResponse.json(
         {
           error:
-            'Verification required. Provide either your private tracking code or the email used when submitting.',
+            'Your private 24-character tracking code is required. Email addresses alone cannot unlock order status.',
         },
         { status: 400 }
       );
     }
 
+    if (!TRACKING_TOKEN_RE.test(trackingToken)) {
+      return NextResponse.json(
+        {
+          error:
+            'Invalid tracking code format. Please enter the 24-character code from your confirmation screen.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const refLimit = await checkRateLimitDistributed(
+      req,
+      'order-track-ref',
+      10,
+      600_000,
+      referenceNumber
+    );
+    if (!refLimit.allowed) {
+      return NextResponse.json(
+        {
+          error: `Too many verification attempts for this reference. Retry in ${refLimit.retryAfterSec}s.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(refLimit.retryAfterSec) },
+        }
+      );
+    }
+
     const order = await trackCustomerOrder(referenceNumber, {
-      token: trackingToken || undefined,
-      email: email || undefined,
+      token: trackingToken,
     });
 
     if (!order) {
@@ -50,7 +88,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            'No matching order found. Please check your reference number and verification code or email.',
+            'No matching order found. Please check your reference number and private tracking code.',
         },
         { status: 404 }
       );
