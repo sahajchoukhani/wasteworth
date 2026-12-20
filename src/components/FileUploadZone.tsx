@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -143,7 +143,11 @@ export function FileUploadZone({
 }: FileUploadZoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const itemsRef = useRef(items);
-  itemsRef.current = items;
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const [dragActive, setDragActive] = useState(false);
   const [zoneError, setZoneError] = useState<string | null>(null);
@@ -256,7 +260,8 @@ export function FileUploadZone({
     const toQueue: ManagedUploadItem[] = [];
     for (const file of incoming.slice(0, remainingSlots)) {
       const validationError = validateFileClient(file, maxBytes);
-      const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      seqRef.current += 1;
+      const id = `${folder}_${seqRef.current}`;
       if (validationError) {
         toQueue.push({
           id,
