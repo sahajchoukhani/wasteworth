@@ -1,4 +1,14 @@
 export type AllowedImageMime = 'image/jpeg' | 'image/png' | 'image/webp';
+export type UploadFolder = 'materials' | 'logos' | 'references' | 'products';
+
+const ALLOWED_EXTENSIONS: Record<string, AllowedImageMime> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+};
+
+const ALLOWED_MIMES = new Set<string>(['image/jpeg', 'image/png', 'image/webp']);
 
 /**
  * Inspects file magic bytes instead of trusting client-supplied Content-Type headers.
@@ -35,7 +45,66 @@ export function detectImageMimeType(buffer: Buffer): AllowedImageMime | null {
   return null;
 }
 
-const SAFE_STORAGE_PATH_RE = /^(materials|logos|products)\/[a-zA-Z0-9._-]+$/;
+/**
+ * Validates file name extension and declared MIME type before issuing a signed upload URL.
+ * Explicitly rejects SVG, HTML, scripts, and mismatched extensions.
+ */
+export function validateUploadMetadata(
+  fileName: string,
+  declaredMime: string,
+  sizeBytes: number,
+  maxBytes: number
+): { ok: true; mime: AllowedImageMime; ext: string } | { ok: false; error: string } {
+  const lowerName = (fileName || '').toLowerCase().trim();
+  const dotIdx = lowerName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
+
+  if (ext === '.svg' || declaredMime.toLowerCase().includes('svg')) {
+    return {
+      ok: false,
+      error:
+        'SVG files are rejected for security reasons. Please upload a JPG, PNG, or WEBP image.',
+    };
+  }
+
+  const expectedMimeFromExt = ALLOWED_EXTENSIONS[ext];
+  if (!expectedMimeFromExt) {
+    return {
+      ok: false,
+      error: 'Unsupported file extension. Allowed formats: JPG, JPEG, PNG, WEBP.',
+    };
+  }
+
+  if (!ALLOWED_MIMES.has(declaredMime)) {
+    return {
+      ok: false,
+      error: 'Unsupported file type. Only JPEG, PNG, and WEBP images are allowed.',
+    };
+  }
+
+  if (declaredMime !== expectedMimeFromExt) {
+    return {
+      ok: false,
+      error: `File extension (${ext}) does not match declared file type (${declaredMime}).`,
+    };
+  }
+
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
+    return { ok: false, error: 'File appears to be empty.' };
+  }
+
+  if (sizeBytes > maxBytes) {
+    return {
+      ok: false,
+      error: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB size limit.`,
+    };
+  }
+
+  return { ok: true, mime: expectedMimeFromExt, ext };
+}
+
+const SAFE_STORAGE_PATH_RE =
+  /^(materials|logos|references|products)\/[a-zA-Z0-9._-]+$/;
 
 /**
  * Strictly validates storage paths to block path traversal, absolute paths, and unexpected folders.
@@ -52,8 +121,9 @@ export function isSafeStoragePath(value: unknown): value is string {
 export function parseNonNegativePrice(
   value: unknown
 ): { ok: true; value: number | null } | { ok: false } {
-  if (value === null || value === '') return { ok: true, value: null };
-  if (value === undefined) return { ok: true, value: null };
+  if (value === null || value === '' || value === undefined) {
+    return { ok: true, value: null };
+  }
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0 || num > 10_000_000) {
     return { ok: false };
