@@ -1276,6 +1276,7 @@ export async function saveDecorEnquiry(
         design_preferences: payload.designPreferences,
         budget_range: payload.budgetRange,
         special_instructions: payload.specialInstructions,
+        tracking_token_hash: payload.trackingTokenHash || null,
         status: 'NEW',
       })
       .select('*')
