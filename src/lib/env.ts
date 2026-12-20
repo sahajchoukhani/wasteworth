@@ -22,15 +22,44 @@ export function getRuntimeEnvironment(): 'production' | 'preview' | 'development
   return 'development';
 }
 
+export function getSupabaseUrl(): string {
+  return process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || '';
+}
+
+/**
+ * Supports modern NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY first, with backward
+ * compatibility for legacy NEXT_PUBLIC_SUPABASE_ANON_KEY.
+ */
+export function getSupabasePublicKey(): string {
+  return (
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+    ''
+  );
+}
+
+/**
+ * Server-only secret key. Supports modern SUPABASE_SECRET_KEY first, with
+ * backward compatibility for legacy SUPABASE_SERVICE_ROLE_KEY.
+ * NEVER import or call from a client component.
+ */
+export function getSupabaseSecretKey(): string {
+  return (
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    ''
+  );
+}
+
 export function inspectSupabaseEnv(): SupabaseEnvStatus {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || '';
-  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || '';
-  const service = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  const url = getSupabaseUrl();
+  const publicKey = getSupabasePublicKey();
+  const secretKey = getSupabaseSecretKey();
 
   const missingVars: string[] = [];
   if (!url) missingVars.push('NEXT_PUBLIC_SUPABASE_URL');
-  if (!anon) missingVars.push('NEXT_PUBLIC_SUPABASE_ANON_KEY');
-  if (!service) missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!publicKey) missingVars.push('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY');
+  if (!secretKey) missingVars.push('SUPABASE_SECRET_KEY');
 
   const environment = getRuntimeEnvironment();
   let isolationError: string | null = null;
@@ -42,7 +71,6 @@ export function inspectSupabaseEnv(): SupabaseEnvStatus {
         isolationError =
           'NEXT_PUBLIC_SUPABASE_URL must use https:// in preview and production.';
       }
-      // Prevent Vercel preview deployments from ever accessing production data
       const prodRef = process.env.SUPABASE_PRODUCTION_PROJECT_REF?.trim();
       if (
         environment === 'preview' &&
@@ -57,8 +85,6 @@ export function inspectSupabaseEnv(): SupabaseEnvStatus {
     }
   }
 
-  // Only allow explicit local JSON fallback during local development when opted in
-  // (or default off in production/preview so silent fallback can NEVER happen on Vercel).
   const allowLocalFallback =
     environment === 'development' &&
     process.env.WASTEWORTH_ALLOW_LOCAL_FALLBACK === 'true';
@@ -76,8 +102,8 @@ export function inspectSupabaseEnv(): SupabaseEnvStatus {
 
 export function assertSupabaseEnv(): {
   url: string;
-  anonKey: string;
-  serviceRoleKey: string;
+  publicKey: string;
+  secretKey: string;
 } {
   const status = inspectSupabaseEnv();
   if (status.isolationError) {
@@ -89,8 +115,8 @@ export function assertSupabaseEnv(): {
     );
   }
   return {
-    url: process.env.NEXT_PUBLIC_SUPABASE_URL!.trim(),
-    anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!.trim(),
-    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY!.trim(),
+    url: getSupabaseUrl(),
+    publicKey: getSupabasePublicKey(),
+    secretKey: getSupabaseSecretKey(),
   };
 }

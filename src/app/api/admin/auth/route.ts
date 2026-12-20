@@ -7,7 +7,11 @@ import {
   isAdminAuthenticated,
   signPasscodeToken,
 } from '@/lib/adminAuth';
-import { inspectSupabaseEnv } from '@/lib/env';
+import {
+  getSupabasePublicKey,
+  getSupabaseUrl,
+  inspectSupabaseEnv,
+} from '@/lib/env';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { getSupabaseAdmin } from '@/lib/supabase/server';
 
@@ -55,8 +59,8 @@ export async function POST(req: NextRequest) {
       }> = [];
 
       const supabase = createServerClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!.trim(),
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!.trim(),
+        getSupabaseUrl(),
+        getSupabasePublicKey(),
         {
           cookies: {
             getAll() {
@@ -151,8 +155,8 @@ export async function DELETE() {
   const envStatus = inspectSupabaseEnv();
   if (envStatus.configured) {
     const supabase = createServerClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!.trim(),
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!.trim(),
+      getSupabaseUrl(),
+      getSupabasePublicKey(),
       {
         cookies: {
           getAll() {

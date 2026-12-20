@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
-import { getRuntimeEnvironment, inspectSupabaseEnv } from './env';
+import {
+  getRuntimeEnvironment,
+  getSupabasePublicKey,
+  getSupabaseUrl,
+  inspectSupabaseEnv,
+} from './env';
 import { getSupabaseAdmin } from './supabase/server';
 
 export const ADMIN_COOKIE_NAME = 'ww_studio_session';
@@ -44,8 +49,8 @@ export async function isAdminAuthenticated(): Promise<boolean> {
     const envStatus = inspectSupabaseEnv();
     if (envStatus.configured) {
       const supabase = createServerClient(
-        process.env.NEXT_PUBLIC_SUPABASE_URL!.trim(),
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!.trim(),
+        getSupabaseUrl(),
+        getSupabasePublicKey(),
         {
           cookies: {
             getAll() {

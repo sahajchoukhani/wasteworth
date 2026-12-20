@@ -9,7 +9,7 @@ export function isSupabaseConfigured(): boolean {
 }
 
 /**
- * Server-only Supabase client using the service role key.
+ * Server-only Supabase client using the secret/service-role key.
  * NEVER import this file into a client component.
  */
 export function getSupabaseAdmin(): SupabaseClient | null {
@@ -21,13 +21,12 @@ export function getSupabaseAdmin(): SupabaseClient | null {
     if (status.allowLocalFallback) {
       return null;
     }
-    // Throw a clear configuration error instead of silently falling back
     assertSupabaseEnv();
   }
 
-  const { url, serviceRoleKey } = assertSupabaseEnv();
+  const { url, secretKey } = assertSupabaseEnv();
   if (!cachedAdminClient || cachedUrl !== url) {
-    cachedAdminClient = createClient(url, serviceRoleKey, {
+    cachedAdminClient = createClient(url, secretKey, {
       auth: {
         autoRefreshToken: false,
         persistSession: false,
