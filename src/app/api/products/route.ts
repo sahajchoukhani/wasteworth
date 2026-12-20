@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { sanitizeText } from '@/lib/rateLimit';
 import { createProduct, getBackendMode, listProducts } from '@/lib/storage';
 import { ProductCategory } from '@/types/wasteworth';
@@ -13,14 +14,29 @@ const VALID_CATEGORIES: ProductCategory[] = [
 ];
 
 export async function GET(req: NextRequest) {
-  const includeAllParam = req.nextUrl.searchParams.get('all') === '1';
-  const authed = includeAllParam ? await isAdminAuthenticated() : false;
-  const products = await listProducts(authed);
+  try {
+    const includeAllParam = req.nextUrl.searchParams.get('all') === '1';
+    const authed = includeAllParam ? await isAdminAuthenticated() : false;
+    const products = await listProducts(authed);
 
-  return NextResponse.json({
-    products,
-    backendMode: getBackendMode(),
-  });
+    return NextResponse.json({
+      products,
+      backendMode: getBackendMode(),
+    });
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/products GET] config error:', err.message);
+      return NextResponse.json(
+        { error: err.message, backendMode: getBackendMode(), code: err.code },
+        { status: 503 }
+      );
+    }
+    console.error('[api/products GET] error:', err);
+    return NextResponse.json(
+      { error: 'Failed to load products.' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -36,11 +52,20 @@ export async function POST(req: NextRequest) {
     const shortDescription = sanitizeText(body.shortDescription, 400);
     const materialUsed = sanitizeText(body.materialUsed, 200);
     const indicativePrice = sanitizeText(body.indicativePrice, 80);
-    const image = sanitizeText(body.image, 400) || '/images/real/product-keychain.jpg';
+    const image =
+      sanitizeText(body.image, 400) || '/images/real/product-keychain.jpg';
 
-    if (!name || !VALID_CATEGORIES.includes(category) || !shortDescription || !materialUsed) {
+    if (
+      !name ||
+      !VALID_CATEGORIES.includes(category) ||
+      !shortDescription ||
+      !materialUsed
+    ) {
       return NextResponse.json(
-        { error: 'Please provide name, valid category, description, and material.' },
+        {
+          error:
+            'Please provide name, valid category, description, and material.',
+        },
         { status: 400 }
       );
     }
@@ -59,7 +84,9 @@ export async function POST(req: NextRequest) {
       indicativePrice: indicativePrice || 'Request a quote',
       image,
       customizationAvailable: Array.isArray(body.customizationAvailable)
-        ? body.customizationAvailable.map((s: unknown) => sanitizeText(s, 80)).filter(Boolean)
+        ? body.customizationAvailable
+            .map((s: unknown) => sanitizeText(s, 80))
+            .filter(Boolean)
         : ['Colour palette', 'Custom finishing'],
       isConceptRender: Boolean(body.isConceptRender),
       isActive: body.isActive !== false,
@@ -67,7 +94,12 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json({ product }, { status: 201 });
-  } catch {
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/products POST] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/products POST] error:', err);
     return NextResponse.json(
       { error: 'Could not create product.' },
       { status: 500 }

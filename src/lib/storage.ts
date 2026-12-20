@@ -1,7 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { SEED_PRODUCTS } from './catalog';
-import { getSupabaseAdmin, isSupabaseConfigured } from './supabase/server';
+import { inspectSupabaseEnv } from './env';
+import { getSupabaseAdmin } from './supabase/server';
+import { AllowedImageMime, isSafeStoragePath } from './validation';
 import {
   CustomCreationRequest,
   DecorEnquiry,
@@ -13,8 +15,8 @@ import {
 
 const PRIMARY_DATA_DIR = path.join(process.cwd(), 'data');
 const PRIMARY_FILE = path.join(PRIMARY_DATA_DIR, 'submissions.json');
-const FALLBACK_FILE = path.join('/tmp', 'wasteworth-submissions.json');
-const STORAGE_BUCKET = 'customer-uploads';
+const PRIVATE_BUCKET = 'customer-uploads';
+const PUBLIC_PRODUCT_BUCKET = 'product-images';
 
 const EMPTY_STORE: SubmissionsStore = {
   products: [...SEED_PRODUCTS],
@@ -22,68 +24,45 @@ const EMPTY_STORE: SubmissionsStore = {
   decorEnquiries: [],
 };
 
-function resolveStoreFile(): {
-  filePath: string;
-  mode: 'local-file' | 'tmp-ephemeral';
-} {
-  try {
-    if (!fs.existsSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR)) {
-      fs.mkdirSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR, {
-        recursive: true,
-      });
-    }
-    fs.accessSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR, fs.constants.W_OK);
-    return { filePath: PRIMARY_FILE, mode: 'local-file' };
-  } catch {
-    return { filePath: FALLBACK_FILE, mode: 'tmp-ephemeral' };
+export function getBackendMode(): 'supabase' | 'local-fallback' | 'unconfigured' {
+  const status = inspectSupabaseEnv();
+  if (status.configured) return 'supabase';
+  if (status.allowLocalFallback) return 'local-fallback';
+  return 'unconfigured';
+}
+
+function readLocalDevStore(): SubmissionsStore {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR)) {
+    fs.mkdirSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR, { recursive: true });
   }
-}
-
-export function getBackendMode(): 'supabase' | 'local-file' | 'tmp-ephemeral' {
-  if (isSupabaseConfigured()) return 'supabase';
-  return resolveStoreFile().mode;
-}
-
-export function readLocalStore(): SubmissionsStore {
-  const { filePath } = resolveStoreFile();
-  try {
-    if (!fs.existsSync(/*turbopackIgnore: true*/ filePath)) {
-      fs.writeFileSync(
-        /*turbopackIgnore: true*/ filePath,
-        JSON.stringify(EMPTY_STORE, null, 2),
-        'utf-8'
-      );
-      return {
-        products: [...SEED_PRODUCTS],
-        requests: [],
-        decorEnquiries: [],
-      };
-    }
-    const raw = fs.readFileSync(/*turbopackIgnore: true*/ filePath, 'utf-8');
-    const parsed = JSON.parse(raw) as Partial<SubmissionsStore>;
-    return {
-      products:
-        Array.isArray(parsed.products) && parsed.products.length > 0
-          ? parsed.products
-          : [...SEED_PRODUCTS],
-      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
-      decorEnquiries: Array.isArray(parsed.decorEnquiries)
-        ? parsed.decorEnquiries
-        : [],
-    };
-  } catch {
-    return {
-      products: [...SEED_PRODUCTS],
-      requests: [],
-      decorEnquiries: [],
-    };
+  if (!fs.existsSync(/*turbopackIgnore: true*/ PRIMARY_FILE)) {
+    fs.writeFileSync(
+      /*turbopackIgnore: true*/ PRIMARY_FILE,
+      JSON.stringify(EMPTY_STORE, null, 2),
+      'utf-8'
+    );
+    return { products: [...SEED_PRODUCTS], requests: [], decorEnquiries: [] };
   }
+  const raw = fs.readFileSync(/*turbopackIgnore: true*/ PRIMARY_FILE, 'utf-8');
+  const parsed = JSON.parse(raw) as Partial<SubmissionsStore>;
+  return {
+    products:
+      Array.isArray(parsed.products) && parsed.products.length > 0
+        ? parsed.products
+        : [...SEED_PRODUCTS],
+    requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+    decorEnquiries: Array.isArray(parsed.decorEnquiries)
+      ? parsed.decorEnquiries
+      : [],
+  };
 }
 
-export function writeLocalStore(store: SubmissionsStore): void {
-  const { filePath } = resolveStoreFile();
+function writeLocalDevStore(store: SubmissionsStore): void {
+  if (!fs.existsSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR)) {
+    fs.mkdirSync(/*turbopackIgnore: true*/ PRIMARY_DATA_DIR, { recursive: true });
+  }
   fs.writeFileSync(
-    /*turbopackIgnore: true*/ filePath,
+    /*turbopackIgnore: true*/ PRIMARY_FILE,
     JSON.stringify(store, null, 2),
     'utf-8'
   );
@@ -97,8 +76,28 @@ export function generateReferenceNumber(prefix: 'WW' | 'WWF'): string {
 }
 
 /* ===========================
- * PRODUCTS (DB + Local Fallback)
+ * PRODUCTS
  * =========================== */
+
+function mapProductRow(row: Record<string, unknown>): ProductItem {
+  return {
+    id: String(row.id),
+    slug: String(row.slug),
+    name: String(row.name),
+    category: row.category as ProductCategory,
+    shortDescription: String(row.description),
+    materialUsed: String(row.material),
+    indicativePrice: String(row.indicative_price),
+    image: String(row.image_url),
+    customizationAvailable: Array.isArray(row.customization_available)
+      ? (row.customization_available as string[])
+      : [],
+    isConceptRender: Boolean(row.is_concept_render),
+    isActive: Boolean(row.is_active),
+    displayOrder: Number(row.display_order ?? 0),
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+  };
+}
 
 export async function listProducts(includeInactive = false): Promise<ProductItem[]> {
   const sb = getSupabaseAdmin();
@@ -111,26 +110,14 @@ export async function listProducts(includeInactive = false): Promise<ProductItem
       query = query.eq('is_active', true);
     }
     const { data, error } = await query;
-    if (!error && Array.isArray(data)) {
-      return data.map((row) => ({
-        id: row.id,
-        slug: row.slug,
-        name: row.name,
-        category: row.category as ProductCategory,
-        shortDescription: row.description,
-        materialUsed: row.material,
-        indicativePrice: row.indicative_price,
-        image: row.image_url,
-        customizationAvailable: row.customization_available || [],
-        isConceptRender: Boolean(row.is_concept_render),
-        isActive: Boolean(row.is_active),
-        displayOrder: row.display_order ?? 0,
-        createdAt: row.created_at,
-      }));
+    if (error) {
+      throw new Error(`Failed to fetch products from Supabase: ${error.message}`);
     }
+    return (data || []).map((row) => mapProductRow(row));
   }
 
-  const local = readLocalStore();
+  // Only reached when WASTEWORTH_ALLOW_LOCAL_FALLBACK=true in development
+  const local = readLocalDevStore();
   return includeInactive
     ? local.products
     : local.products.filter((p) => p.isActive);
@@ -159,31 +146,17 @@ export async function createProduct(
       .select('*')
       .single();
     if (error) throw new Error(error.message);
-    return {
-      id: data.id,
-      slug: data.slug,
-      name: data.name,
-      category: data.category,
-      shortDescription: data.description,
-      materialUsed: data.material,
-      indicativePrice: data.indicative_price,
-      image: data.image_url,
-      customizationAvailable: data.customization_available || [],
-      isConceptRender: Boolean(data.is_concept_render),
-      isActive: Boolean(data.is_active),
-      displayOrder: data.display_order ?? 0,
-      createdAt: data.created_at,
-    };
+    return mapProductRow(data);
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const created: ProductItem = {
     ...input,
     id: `ww-prod-${Date.now()}`,
     createdAt: new Date().toISOString(),
   };
   store.products.push(created);
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return created;
 }
 
@@ -193,7 +166,7 @@ export async function updateProduct(
 ): Promise<ProductItem | null> {
   const sb = getSupabaseAdmin();
   if (sb) {
-    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const patch: Record<string, unknown> = {};
     if (updates.name !== undefined) patch.name = updates.name;
     if (updates.shortDescription !== undefined)
       patch.description = updates.shortDescription;
@@ -212,89 +185,140 @@ export async function updateProduct(
       .eq('id', id)
       .select('*')
       .maybeSingle();
-    if (error || !data) return null;
-    return {
-      id: data.id,
-      slug: data.slug,
-      name: data.name,
-      category: data.category,
-      shortDescription: data.description,
-      materialUsed: data.material,
-      indicativePrice: data.indicative_price,
-      image: data.image_url,
-      customizationAvailable: data.customization_available || [],
-      isConceptRender: Boolean(data.is_concept_render),
-      isActive: Boolean(data.is_active),
-      displayOrder: data.display_order ?? 0,
-      createdAt: data.created_at,
-    };
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    return mapProductRow(data);
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const idx = store.products.findIndex((p) => p.id === id);
   if (idx === -1) return null;
   store.products[idx] = { ...store.products[idx], ...updates };
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return store.products[idx];
 }
 
 /* ===========================
- * PRIVATE STORAGE (Signed URLs)
+ * STORAGE: PRIVATE (customer-uploads) & PUBLIC (product-images)
  * =========================== */
+
+function extFromMime(mime: AllowedImageMime): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  return 'jpg';
+}
 
 export async function uploadPrivateFile(
   buffer: Buffer,
-  fileName: string,
-  mimeType: string,
+  originalName: string,
+  mimeType: AllowedImageMime,
   folder: 'materials' | 'logos'
 ): Promise<{ storagePath: string }> {
-  const safeExt =
-    mimeType === 'image/png'
-      ? 'png'
-      : mimeType === 'image/webp'
-      ? 'webp'
-      : 'jpg';
   const uniqueName = `${folder}/${Date.now()}-${Math.random()
     .toString(36)
-    .slice(2, 9)}.${safeExt}`;
+    .slice(2, 10)}.${extFromMime(mimeType)}`;
 
   const sb = getSupabaseAdmin();
   if (sb) {
     const { error } = await sb.storage
-      .from(STORAGE_BUCKET)
+      .from(PRIVATE_BUCKET)
       .upload(uniqueName, buffer, {
         contentType: mimeType,
         upsert: false,
       });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(`Supabase private upload failed: ${error.message}`);
+
+    // Track in public.uploaded_assets (non-fatal if migration 002 not yet applied)
+    const { error: assetErr } = await sb.from('uploaded_assets').insert({
+      bucket_id: PRIVATE_BUCKET,
+      storage_path: uniqueName,
+      original_name: originalName.slice(0, 200),
+      mime_type: mimeType,
+      size_bytes: buffer.length,
+      folder,
+    });
+    if (assetErr) {
+      console.warn('[storage] uploaded_assets insert skipped:', assetErr.message);
+    }
+
     return { storagePath: uniqueName };
   }
 
-  // Local dev fallback: store in private data/uploads/ (never in public/)
+  // Strictly dev-only fallback (WASTEWORTH_ALLOW_LOCAL_FALLBACK=true)
   const localDir = path.join(PRIMARY_DATA_DIR, 'uploads', folder);
   fs.mkdirSync(/*turbopackIgnore: true*/ localDir, { recursive: true });
-  const localFile = path.join(PRIMARY_DATA_DIR, 'uploads', uniqueName);
-  fs.writeFileSync(/*turbopackIgnore: true*/ localFile, buffer);
+  fs.writeFileSync(
+    /*turbopackIgnore: true*/ path.join(PRIMARY_DATA_DIR, 'uploads', uniqueName),
+    buffer
+  );
   return { storagePath: uniqueName };
+}
+
+export async function uploadProductImage(
+  buffer: Buffer,
+  originalName: string,
+  mimeType: AllowedImageMime
+): Promise<{ storagePath: string; publicUrl: string }> {
+  const uniqueName = `products/${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 10)}.${extFromMime(mimeType)}`;
+
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase must be configured to upload product images.');
+  }
+
+  const { error } = await sb.storage
+    .from(PUBLIC_PRODUCT_BUCKET)
+    .upload(uniqueName, buffer, {
+      contentType: mimeType,
+      upsert: false,
+    });
+  if (error) throw new Error(`Supabase product image upload failed: ${error.message}`);
+
+  const { data: pub } = sb.storage
+    .from(PUBLIC_PRODUCT_BUCKET)
+    .getPublicUrl(uniqueName);
+
+  const { error: assetErr } = await sb.from('uploaded_assets').insert({
+    bucket_id: PUBLIC_PRODUCT_BUCKET,
+    storage_path: uniqueName,
+    original_name: originalName.slice(0, 200),
+    mime_type: mimeType,
+    size_bytes: buffer.length,
+    folder: 'products',
+  });
+  if (assetErr) {
+    console.warn('[storage] uploaded_assets insert skipped:', assetErr.message);
+  }
+
+  return { storagePath: uniqueName, publicUrl: pub.publicUrl };
 }
 
 export async function createSignedAdminUrl(
   storagePath: string
 ): Promise<string | undefined> {
-  if (!storagePath) return undefined;
+  if (!isSafeStoragePath(storagePath)) return undefined;
+
   const sb = getSupabaseAdmin();
   if (sb) {
     const { data, error } = await sb.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUrl(storagePath, 300); // 5-minute signed URL
-    if (!error && data?.signedUrl) return data.signedUrl;
-    return undefined;
+      .from(PRIVATE_BUCKET)
+      .createSignedUrl(storagePath, 300);
+    if (error) {
+      console.error('[storage] signed URL error:', error.message);
+      return undefined;
+    }
+    return data?.signedUrl;
   }
-  // Local dev fallback: read from private data/uploads/ for authorized admin
+
+  // Dev-only fallback
   try {
-    const localFile = path.join(PRIMARY_DATA_DIR, 'uploads', storagePath);
-    if (fs.existsSync(/*turbopackIgnore: true*/ localFile)) {
-      const buf = fs.readFileSync(/*turbopackIgnore: true*/ localFile);
+    const uploadsRoot = path.resolve(PRIMARY_DATA_DIR, 'uploads');
+    const resolved = path.resolve(uploadsRoot, storagePath);
+    if (!resolved.startsWith(uploadsRoot + path.sep)) return undefined;
+    if (fs.existsSync(/*turbopackIgnore: true*/ resolved)) {
+      const buf = fs.readFileSync(/*turbopackIgnore: true*/ resolved);
       const ext = path.extname(storagePath).toLowerCase();
       const mime =
         ext === '.png'
@@ -308,6 +332,62 @@ export async function createSignedAdminUrl(
     return undefined;
   }
   return undefined;
+}
+
+/* ===========================
+ * CUSTOMERS (normalized helper)
+ * =========================== */
+
+async function upsertCustomer(
+  fullName: string,
+  email: string,
+  phone: string,
+  city: string,
+  address: string,
+  preferredContact: 'WhatsApp' | 'Email' | 'Phone'
+): Promise<string | null> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return null;
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const { data: existing } = await sb
+    .from('customers')
+    .select('id')
+    .eq('email', normalizedEmail)
+    .maybeSingle();
+
+  if (existing?.id) {
+    await sb
+      .from('customers')
+      .update({
+        full_name: fullName,
+        phone,
+        city,
+        address,
+        preferred_contact: preferredContact,
+      })
+      .eq('id', existing.id);
+    return existing.id as string;
+  }
+
+  const { data: inserted, error } = await sb
+    .from('customers')
+    .insert({
+      full_name: fullName,
+      email: normalizedEmail,
+      phone,
+      city,
+      address,
+      preferred_contact: preferredContact,
+    })
+    .select('id')
+    .single();
+
+  if (error) {
+    console.warn('[storage] customer upsert skipped:', error.message);
+    return null;
+  }
+  return inserted?.id ?? null;
 }
 
 /* ===========================
@@ -331,15 +411,31 @@ export async function saveCustomRequest(
   const sb = getSupabaseAdmin();
 
   if (sb) {
+    const customerId = await upsertCustomer(
+      payload.customer.fullName,
+      payload.customer.email,
+      payload.customer.phone,
+      payload.customer.city,
+      payload.customer.deliveryAddress,
+      payload.customer.preferredContact
+    );
+
+    const safePaths = payload.uploadedImagePaths.filter(isSafeStoragePath);
+    const safeLogoPath = isSafeStoragePath(payload.customization.logoPath)
+      ? payload.customization.logoPath
+      : null;
+
     const { data, error } = await sb
       .from('customization_requests')
       .insert({
         reference_number: referenceNumber,
+        customer_id: customerId,
         customer_name: payload.customer.fullName,
         email: payload.customer.email,
         phone: payload.customer.phone,
         city: payload.customer.city,
         address: payload.customer.deliveryAddress,
+        preferred_contact: payload.customer.preferredContact,
         material_types: payload.materials,
         custom_material: payload.customMaterial,
         product_category: payload.productType,
@@ -349,13 +445,22 @@ export async function saveCustomRequest(
         pattern: payload.customization.pattern,
         personalization_text: payload.customization.personalText,
         special_instructions: payload.customization.specialInstructions,
-        uploaded_image_paths: payload.uploadedImagePaths,
-        logo_path: payload.customization.logoPath || null,
+        uploaded_image_paths: safePaths,
+        logo_path: safeLogoPath,
         status: 'NEW',
       })
       .select('*')
       .single();
     if (error) throw new Error(error.message);
+
+    // Link uploaded assets to the created request
+    const pathsToLink = safeLogoPath ? [...safePaths, safeLogoPath] : safePaths;
+    if (pathsToLink.length > 0) {
+      await sb
+        .from('uploaded_assets')
+        .update({ request_id: data.id })
+        .in('storage_path', pathsToLink);
+    }
 
     return {
       id: data.id,
@@ -376,7 +481,7 @@ export async function saveCustomRequest(
     };
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const now = new Date().toISOString();
   const record: CustomCreationRequest = {
     ...payload,
@@ -390,7 +495,7 @@ export async function saveCustomRequest(
     finalQuotedPrice: null,
   };
   store.requests.unshift(record);
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return record;
 }
 
@@ -443,14 +548,13 @@ export async function listCustomRequestsWithSignedUrls(): Promise<
         phone: row.phone,
         city: row.city,
         deliveryAddress: row.address || '',
-        preferredContact: 'WhatsApp',
+        preferredContact: row.preferred_contact || 'WhatsApp',
       },
     }));
   } else {
-    rows = readLocalStore().requests;
+    rows = readLocalDevStore().requests;
   }
 
-  // Generate temporary signed URLs for admin viewing only
   return Promise.all(
     rows.map(async (r) => {
       const signedImages = await Promise.all(
@@ -468,10 +572,7 @@ export async function listCustomRequestsWithSignedUrls(): Promise<
       return {
         ...r,
         uploadedImages: signedImages,
-        customization: {
-          ...r.customization,
-          logoSignedUrl,
-        },
+        customization: { ...r.customization, logoSignedUrl },
       };
     })
   );
@@ -488,7 +589,7 @@ export async function updateCustomRequest(
 ): Promise<CustomCreationRequest | null> {
   const sb = getSupabaseAdmin();
   if (sb) {
-    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const patch: Record<string, unknown> = {};
     if (updates.status) patch.status = updates.status;
     if (typeof updates.adminNotes === 'string')
       patch.admin_notes = updates.adminNotes;
@@ -501,14 +602,15 @@ export async function updateCustomRequest(
       .from('customization_requests')
       .update(patch)
       .eq('id', id)
-      .select('*')
+      .select('id')
       .maybeSingle();
-    if (error || !data) return null;
+    if (error) throw new Error(error.message);
+    if (!data) return null;
     const all = await listCustomRequestsWithSignedUrls();
     return all.find((r) => r.id === id) || null;
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const idx = store.requests.findIndex((r) => r.id === id);
   if (idx === -1) return null;
   store.requests[idx] = {
@@ -525,7 +627,7 @@ export async function updateCustomRequest(
       : {}),
     updatedAt: new Date().toISOString(),
   };
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return store.requests[idx];
 }
 
@@ -543,10 +645,23 @@ export async function saveDecorEnquiry(
   const sb = getSupabaseAdmin();
 
   if (sb) {
+    const customerId = await upsertCustomer(
+      payload.contactName,
+      payload.email,
+      payload.phone,
+      payload.city,
+      '',
+      'Email'
+    );
+    const safeLogoPath = isSafeStoragePath(payload.logoPath)
+      ? payload.logoPath
+      : null;
+
     const { data, error } = await sb
       .from('decor_enquiries')
       .insert({
         reference_number: referenceNumber,
+        customer_id: customerId,
         customer_name: payload.contactName,
         organization_name: payload.organizationName,
         email: payload.email,
@@ -554,7 +669,7 @@ export async function saveDecorEnquiry(
         city: payload.city,
         product_type: payload.productType,
         quantity: payload.approximateQuantity,
-        logo_path: payload.logoPath || null,
+        logo_path: safeLogoPath,
         colour_preferences: payload.colourPreferences,
         design_preferences: payload.designPreferences,
         budget_range: payload.budgetRange,
@@ -564,6 +679,14 @@ export async function saveDecorEnquiry(
       .select('*')
       .single();
     if (error) throw new Error(error.message);
+
+    if (safeLogoPath) {
+      await sb
+        .from('uploaded_assets')
+        .update({ decor_enquiry_id: data.id })
+        .eq('storage_path', safeLogoPath);
+    }
+
     return {
       ...payload,
       id: data.id,
@@ -575,7 +698,7 @@ export async function saveDecorEnquiry(
     };
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const now = new Date().toISOString();
   const record: DecorEnquiry = {
     ...payload,
@@ -587,7 +710,7 @@ export async function saveDecorEnquiry(
     adminNotes: '',
   };
   store.decorEnquiries.unshift(record);
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return record;
 }
 
@@ -624,7 +747,7 @@ export async function listDecorEnquiriesWithSignedUrls(): Promise<
       city: row.city || '',
     }));
   } else {
-    rows = readLocalStore().decorEnquiries;
+    rows = readLocalDevStore().decorEnquiries;
   }
 
   return Promise.all(
@@ -643,7 +766,7 @@ export async function updateDecorEnquiry(
 ): Promise<DecorEnquiry | null> {
   const sb = getSupabaseAdmin();
   if (sb) {
-    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const patch: Record<string, unknown> = {};
     if (updates.status) patch.status = updates.status;
     if (typeof updates.adminNotes === 'string')
       patch.admin_notes = updates.adminNotes;
@@ -652,14 +775,15 @@ export async function updateDecorEnquiry(
       .from('decor_enquiries')
       .update(patch)
       .eq('id', id)
-      .select('*')
+      .select('id')
       .maybeSingle();
-    if (error || !data) return null;
+    if (error) throw new Error(error.message);
+    if (!data) return null;
     const all = await listDecorEnquiriesWithSignedUrls();
     return all.find((d) => d.id === id) || null;
   }
 
-  const store = readLocalStore();
+  const store = readLocalDevStore();
   const idx = store.decorEnquiries.findIndex((r) => r.id === id);
   if (idx === -1) return null;
   store.decorEnquiries[idx] = {
@@ -670,6 +794,6 @@ export async function updateDecorEnquiry(
       : {}),
     updatedAt: new Date().toISOString(),
   };
-  writeLocalStore(store);
+  writeLocalDevStore(store);
   return store.decorEnquiries[idx];
 }

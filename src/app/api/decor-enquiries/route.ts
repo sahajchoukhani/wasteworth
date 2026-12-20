@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit, isValidEmail, sanitizeText } from '@/lib/rateLimit';
 import {
   getBackendMode,
   listDecorEnquiriesWithSignedUrls,
   saveDecorEnquiry,
 } from '@/lib/storage';
+import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
   const authed = await isAdminAuthenticated();
@@ -15,11 +17,23 @@ export async function GET() {
       { status: 401 }
     );
   }
-  const enquiries = await listDecorEnquiriesWithSignedUrls();
-  return NextResponse.json({
-    enquiries,
-    backendMode: getBackendMode(),
-  });
+  try {
+    const enquiries = await listDecorEnquiriesWithSignedUrls();
+    return NextResponse.json({
+      enquiries,
+      backendMode: getBackendMode(),
+    });
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/decor-enquiries GET] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/decor-enquiries GET] error:', err);
+    return NextResponse.json(
+      { error: 'Failed to load decor enquiries.' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -55,11 +69,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const logoPath = isSafeStoragePath(body.logoPath)
+      ? body.logoPath
+      : undefined;
+
     const saved = await saveDecorEnquiry({
       organizationName,
       productType,
       approximateQuantity,
-      logoPath: sanitizeText(body.logoPath, 240) || undefined,
+      logoPath,
       logoName: sanitizeText(body.logoName, 120) || undefined,
       colourPreferences:
         sanitizeText(body.colourPreferences, 160) || 'Deep Ocean Teal & Brass',
@@ -81,7 +99,19 @@ export async function POST(req: NextRequest) {
       },
       { status: 201 }
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/decor-enquiries POST] config error:', err.message);
+      return NextResponse.json(
+        {
+          error:
+            'Database backend is not configured in this environment. Please try again later.',
+          code: err.code,
+        },
+        { status: 503 }
+      );
+    }
+    console.error('[api/decor-enquiries POST] error:', err);
     return NextResponse.json(
       { error: 'Unable to submit enquiry. Please retry.' },
       { status: 500 }

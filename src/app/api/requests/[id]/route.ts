@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { sanitizeText } from '@/lib/rateLimit';
 import { updateCustomRequest } from '@/lib/storage';
+import { parseNonNegativePrice } from '@/lib/validation';
 import { RequestStatus } from '@/types/wasteworth';
 
 const VALID_STATUSES: RequestStatus[] = [
@@ -30,6 +32,15 @@ export async function PATCH(
       return NextResponse.json({ error: 'Invalid status' }, { status: 400 });
     }
 
+    const est = parseNonNegativePrice(body.estimatedPrice);
+    const fin = parseNonNegativePrice(body.finalQuotedPrice);
+    if (!est.ok || !fin.ok) {
+      return NextResponse.json(
+        { error: 'Prices must be valid non-negative numbers.' },
+        { status: 400 }
+      );
+    }
+
     const updated = await updateCustomRequest(id, {
       status: body.status,
       adminNotes:
@@ -37,19 +48,9 @@ export async function PATCH(
           ? sanitizeText(body.adminNotes, 1000)
           : undefined,
       estimatedPrice:
-        body.estimatedPrice === null || body.estimatedPrice === ''
-          ? null
-          : typeof body.estimatedPrice === 'number' ||
-            typeof body.estimatedPrice === 'string'
-          ? Number(body.estimatedPrice)
-          : undefined,
+        body.estimatedPrice !== undefined ? est.value : undefined,
       finalQuotedPrice:
-        body.finalQuotedPrice === null || body.finalQuotedPrice === ''
-          ? null
-          : typeof body.finalQuotedPrice === 'number' ||
-            typeof body.finalQuotedPrice === 'string'
-          ? Number(body.finalQuotedPrice)
-          : undefined,
+        body.finalQuotedPrice !== undefined ? fin.value : undefined,
     });
 
     if (!updated) {
@@ -57,7 +58,12 @@ export async function PATCH(
     }
 
     return NextResponse.json({ request: updated });
-  } catch {
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/requests PATCH] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/requests PATCH] error:', err);
     return NextResponse.json({ error: 'Update failed' }, { status: 500 });
   }
 }

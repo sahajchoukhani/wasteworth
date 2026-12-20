@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { sanitizeText } from '@/lib/rateLimit';
 import { updateProduct } from '@/lib/storage';
 
@@ -38,7 +39,12 @@ export async function PATCH(
     }
 
     return NextResponse.json({ product: updated });
-  } catch {
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/products PATCH] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/products PATCH] error:', err);
     return NextResponse.json({ error: 'Update failed' }, { status: 500 });
   }
 }

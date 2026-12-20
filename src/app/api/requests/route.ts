@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit, isValidEmail, sanitizeText } from '@/lib/rateLimit';
 import {
   getBackendMode,
   listCustomRequestsWithSignedUrls,
   saveCustomRequest,
 } from '@/lib/storage';
+import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
   const authed = await isAdminAuthenticated();
@@ -15,11 +17,23 @@ export async function GET() {
       { status: 401 }
     );
   }
-  const requests = await listCustomRequestsWithSignedUrls();
-  return NextResponse.json({
-    requests,
-    backendMode: getBackendMode(),
-  });
+  try {
+    const requests = await listCustomRequestsWithSignedUrls();
+    return NextResponse.json({
+      requests,
+      backendMode: getBackendMode(),
+    });
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/requests GET] config error:', err.message);
+      return NextResponse.json({ error: err.message }, { status: 503 });
+    }
+    console.error('[api/requests GET] error:', err);
+    return NextResponse.json(
+      { error: 'Failed to load customization requests.' },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -72,10 +86,12 @@ export async function POST(req: NextRequest) {
 
     const uploadedImagePaths = Array.isArray(body.uploadedImagePaths)
       ? body.uploadedImagePaths
-          .map((p: unknown) => sanitizeText(p, 240))
-          .filter(Boolean)
+          .filter(isSafeStoragePath)
           .slice(0, 6)
       : [];
+    const logoPath = isSafeStoragePath(body.customization?.logoPath)
+      ? body.customization.logoPath
+      : undefined;
 
     const saved = await saveCustomRequest({
       materials,
@@ -92,7 +108,7 @@ export async function POST(req: NextRequest) {
           sanitizeText(body.customization?.pattern, 80) || 'Organic Vein',
         size: sanitizeText(body.customization?.size, 60) || 'Standard',
         personalText: sanitizeText(body.customization?.personalText, 60),
-        logoPath: sanitizeText(body.customization?.logoPath, 240) || undefined,
+        logoPath,
         logoName: sanitizeText(body.customization?.logoName, 120) || undefined,
         specialInstructions: sanitizeText(
           body.customization?.specialInstructions,
@@ -122,7 +138,19 @@ export async function POST(req: NextRequest) {
       },
       { status: 201 }
     );
-  } catch {
+  } catch (err) {
+    if (err instanceof SupabaseConfigError) {
+      console.error('[api/requests POST] config error:', err.message);
+      return NextResponse.json(
+        {
+          error:
+            'Database backend is not configured in this environment. Please try again later.',
+          code: err.code,
+        },
+        { status: 503 }
+      );
+    }
+    console.error('[api/requests POST] error:', err);
     return NextResponse.json(
       { error: 'Unable to save your customization request. Please retry.' },
       { status: 500 }

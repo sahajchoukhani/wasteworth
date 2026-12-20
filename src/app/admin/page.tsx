@@ -61,6 +61,10 @@ function StatusBadge({ status }: { status: RequestStatus }) {
 
 export default function AdminDashboardPage() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const [supabaseAuthEnabled, setSupabaseAuthEnabled] = useState(false);
+  const [passcodeEnabled, setPasscodeEnabled] = useState(false);
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -128,6 +132,8 @@ export default function AdminDashboardPage() {
       .then((r) => r.json())
       .then((d) => {
         setAuthenticated(Boolean(d.authenticated));
+        setSupabaseAuthEnabled(Boolean(d.supabaseAuthEnabled));
+        setPasscodeEnabled(Boolean(d.passcodeEnabled));
         if (d.authenticated) fetchData();
       })
       .catch(() => setAuthenticated(false));
@@ -136,16 +142,21 @@ export default function AdminDashboardPage() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    const payload = supabaseAuthEnabled
+      ? { email: adminEmail.trim(), password: adminPassword }
+      : { passcode };
     const res = await fetch('/api/admin/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode }),
+      body: JSON.stringify(payload),
     });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setAuthError('Invalid studio passcode.');
+      setAuthError(data.error || 'Authentication failed.');
       return;
     }
     setAuthenticated(true);
+    setAdminPassword('');
     setPasscode('');
     fetchData();
   };
@@ -301,22 +312,68 @@ export default function AdminDashboardPage() {
           </div>
 
           <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label
-                htmlFor="studioPasscode"
-                className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
-              >
-                Studio Passcode
-              </label>
-              <input
-                id="studioPasscode"
-                type="password"
-                value={passcode}
-                onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter passcode"
-                className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
-              />
-            </div>
+            {supabaseAuthEnabled ? (
+              <>
+                <div>
+                  <label
+                    htmlFor="adminEmail"
+                    className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                  >
+                    Administrator Email
+                  </label>
+                  <input
+                    id="adminEmail"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={adminEmail}
+                    onChange={(e) => setAdminEmail(e.target.value)}
+                    placeholder="admin@wasteworth.in"
+                    className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="adminPassword"
+                    className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="adminPassword"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                  />
+                </div>
+              </>
+            ) : passcodeEnabled ? (
+              <div>
+                <label
+                  htmlFor="studioPasscode"
+                  className="block font-mono text-[10px] uppercase tracking-[0.2em] text-teal-deep mb-2"
+                >
+                  Studio Passcode
+                </label>
+                <input
+                  id="studioPasscode"
+                  type="password"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  placeholder="Enter configured passcode"
+                  className="w-full border border-gold/40 bg-ivory px-4 py-3 text-sm focus:outline-none focus:border-teal-deep"
+                />
+              </div>
+            ) : (
+              <div className="border border-amber-700/30 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">
+                Administrator authentication is not configured in this environment.
+                Configure Supabase Auth (recommended) or <code>ADMIN_PASSCODE</code> on the server.
+              </div>
+            )}
 
             {authError && (
               <div className="flex items-center gap-2 text-xs text-red-800 bg-red-50 border border-red-200 px-3 py-2">
@@ -327,9 +384,10 @@ export default function AdminDashboardPage() {
 
             <button
               type="submit"
-              className="w-full bg-teal-deep text-ivory py-3.5 text-xs uppercase tracking-[0.22em] font-semibold hover:bg-gold hover:text-teal-abyss transition-colors"
+              disabled={!supabaseAuthEnabled && !passcodeEnabled}
+              className="w-full bg-teal-deep text-ivory py-3.5 text-xs uppercase tracking-[0.22em] font-semibold hover:bg-gold hover:text-teal-abyss transition-colors disabled:opacity-50"
             >
-              Unlock Studio Dashboard
+              Sign In to Studio Dashboard
             </button>
           </form>
 
@@ -342,7 +400,7 @@ export default function AdminDashboardPage() {
               Back to Website
             </Link>
             <span className="font-mono text-[10px]">
-              Default: WASTEWORTH2026
+              {supabaseAuthEnabled ? 'Supabase Auth' : 'Restricted Access'}
             </span>
           </div>
         </div>
