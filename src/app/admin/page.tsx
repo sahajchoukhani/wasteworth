@@ -16,6 +16,7 @@ import {
 import {
   CustomCreationRequest,
   DecorEnquiry,
+  ORDER_STATUS_LABELS,
   ProductCategory,
   ProductItem,
   RequestStatus,
@@ -29,6 +30,7 @@ import {
 const STATUS_OPTIONS: RequestStatus[] = [
   'NEW',
   'UNDER_REVIEW',
+  'QUOTED',
   'ACCEPTED',
   'REJECTED',
   'IN_PRODUCTION',
@@ -47,6 +49,7 @@ function StatusBadge({ status }: { status: RequestStatus }) {
   const styles: Record<RequestStatus, string> = {
     NEW: 'bg-teal-deep text-ivory border-teal-deep',
     UNDER_REVIEW: 'bg-gold/25 text-gold-dark border-gold',
+    QUOTED: 'bg-amber-900/15 text-amber-900 border-amber-700/40',
     ACCEPTED: 'bg-emerald-900/15 text-emerald-900 border-emerald-700/40',
     REJECTED: 'bg-red-900/10 text-red-900 border-red-700/30',
     IN_PRODUCTION: 'bg-teal-mid/20 text-teal-deep border-teal-mid',
@@ -58,7 +61,7 @@ function StatusBadge({ status }: { status: RequestStatus }) {
         styles[status] || styles.NEW
       }`}
     >
-      {status.replace('_', ' ')}
+      {ORDER_STATUS_LABELS[status] || status.replace('_', ' ')}
     </span>
   );
 }
