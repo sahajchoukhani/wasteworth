@@ -3,7 +3,12 @@ import path from 'path';
 import { SEED_PRODUCTS } from './catalog';
 import { inspectSupabaseEnv } from './env';
 import { getSupabaseAdmin } from './supabase/server';
-import { AllowedImageMime, isSafeStoragePath } from './validation';
+import {
+  AllowedImageMime,
+  detectImageMimeType,
+  isSafeStoragePath,
+  UploadFolder,
+} from './validation';
 import {
   CustomCreationRequest,
   DecorEnquiry,
@@ -212,7 +217,7 @@ export async function uploadPrivateFile(
   buffer: Buffer,
   originalName: string,
   mimeType: AllowedImageMime,
-  folder: 'materials' | 'logos'
+  folder: 'materials' | 'logos' | 'references'
 ): Promise<{ storagePath: string }> {
   const uniqueName = `${folder}/${Date.now()}-${Math.random()
     .toString(36)
@@ -293,6 +298,131 @@ export async function uploadProductImage(
   }
 
   return { storagePath: uniqueName, publicUrl: pub.publicUrl };
+}
+
+export async function createSignedUploadSlot(
+  originalName: string,
+  mimeType: AllowedImageMime,
+  sizeBytes: number,
+  folder: UploadFolder
+): Promise<{
+  bucket: string;
+  storagePath: string;
+  signedUrl: string;
+  token: string;
+}> {
+  const bucket = folder === 'products' ? PUBLIC_PRODUCT_BUCKET : PRIVATE_BUCKET;
+  const storagePath = `${folder}/${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 10)}.${extFromMime(mimeType)}`;
+
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase Storage is required for signed direct uploads.');
+  }
+
+  const { data, error } = await sb.storage
+    .from(bucket)
+    .createSignedUploadUrl(storagePath, { upsert: false });
+
+  if (error || !data) {
+    throw new Error(`Could not create signed upload URL: ${error?.message || 'unknown'}`);
+  }
+
+  const { error: assetErr } = await sb.from('uploaded_assets').insert({
+    bucket_id: bucket,
+    storage_path: storagePath,
+    original_name: originalName.slice(0, 200),
+    mime_type: mimeType,
+    size_bytes: sizeBytes,
+    folder,
+  });
+  if (assetErr) {
+    console.warn('[storage] uploaded_assets pending insert skipped:', assetErr.message);
+  }
+
+  return {
+    bucket,
+    storagePath,
+    signedUrl: data.signedUrl,
+    token: data.token,
+  };
+}
+
+export async function verifyUploadedObjectMagicBytes(
+  bucket: 'customer-uploads' | 'product-images',
+  storagePath: string,
+  expectedMime?: string
+): Promise<{
+  verified: boolean;
+  mimeType?: AllowedImageMime;
+  publicUrl?: string;
+  error?: string;
+}> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase Storage is required to verify uploaded objects.');
+  }
+
+  const { data: blob, error } = await sb.storage.from(bucket).download(storagePath);
+  if (error || !blob) {
+    return { verified: false, error: 'Uploaded file could not be found in storage.' };
+  }
+
+  const headerBuf = Buffer.from(await blob.slice(0, 32).arrayBuffer());
+  const detectedMime = detectImageMimeType(headerBuf);
+
+  if (!detectedMime || (expectedMime && detectedMime !== expectedMime)) {
+    // Delete invalid or spoofed object immediately
+    await sb.storage.from(bucket).remove([storagePath]);
+    await sb.from('uploaded_assets').delete().eq('storage_path', storagePath);
+    return {
+      verified: false,
+      error:
+        'Uploaded file content failed image signature verification and was removed.',
+    };
+  }
+
+  let publicUrl: string | undefined;
+  if (bucket === PUBLIC_PRODUCT_BUCKET) {
+    publicUrl = sb.storage.from(PUBLIC_PRODUCT_BUCKET).getPublicUrl(storagePath)
+      .data.publicUrl;
+  }
+
+  return { verified: true, mimeType: detectedMime, publicUrl };
+}
+
+export async function cleanupAbandonedUploads(
+  olderThanHours = 24
+): Promise<{ deletedCount: number; deletedPaths: string[] }> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase Storage is required for abandoned upload cleanup.');
+  }
+
+  const cutoff = new Date(Date.now() - olderThanHours * 3600_000).toISOString();
+  const { data: staleRows, error } = await sb
+    .from('uploaded_assets')
+    .select('id, storage_path')
+    .eq('bucket_id', PRIVATE_BUCKET)
+    .neq('folder', 'products')
+    .is('request_id', null)
+    .is('decor_enquiry_id', null)
+    .lt('created_at', cutoff)
+    .limit(100);
+
+  if (error) throw new Error(error.message);
+  if (!staleRows || staleRows.length === 0) {
+    return { deletedCount: 0, deletedPaths: [] };
+  }
+
+  const paths = staleRows.map((r) => r.storage_path as string);
+  const ids = staleRows.map((r) => r.id as string);
+
+  await sb.storage.from(PRIVATE_BUCKET).remove(paths);
+  await sb.from('uploaded_assets').delete().in('id', ids);
+
+  return { deletedCount: paths.length, deletedPaths: paths };
 }
 
 export async function createSignedAdminUrl(
@@ -421,6 +551,9 @@ export async function saveCustomRequest(
     );
 
     const safePaths = payload.uploadedImagePaths.filter(isSafeStoragePath);
+    const safeRefPaths = (payload.referenceImagePaths || []).filter(
+      isSafeStoragePath
+    );
     const safeLogoPath = isSafeStoragePath(payload.customization.logoPath)
       ? payload.customization.logoPath
       : null;
@@ -446,6 +579,7 @@ export async function saveCustomRequest(
         personalization_text: payload.customization.personalText,
         special_instructions: payload.customization.specialInstructions,
         uploaded_image_paths: safePaths,
+        reference_image_paths: safeRefPaths,
         logo_path: safeLogoPath,
         status: 'NEW',
       })
@@ -453,8 +587,12 @@ export async function saveCustomRequest(
       .single();
     if (error) throw new Error(error.message);
 
-    // Link uploaded assets to the created request
-    const pathsToLink = safeLogoPath ? [...safePaths, safeLogoPath] : safePaths;
+    // Link all uploaded assets (materials + references + logo) to the created request
+    const pathsToLink = [
+      ...safePaths,
+      ...safeRefPaths,
+      ...(safeLogoPath ? [safeLogoPath] : []),
+    ];
     if (pathsToLink.length > 0) {
       await sb
         .from('uploaded_assets')

@@ -3,7 +3,11 @@ import { isAdminAuthenticated } from '@/lib/adminAuth';
 import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { uploadPrivateFile, uploadProductImage } from '@/lib/storage';
-import { detectImageMimeType } from '@/lib/validation';
+import {
+  detectImageMimeType,
+  UploadFolder,
+  validateUploadMetadata,
+} from '@/lib/validation';
 
 const MAX_CUSTOMER_BYTES = 4 * 1024 * 1024;
 const MAX_PRODUCT_BYTES = 5 * 1024 * 1024;
@@ -21,9 +25,11 @@ export async function POST(req: NextRequest) {
     const formData = await req.formData();
     const file = formData.get('file');
     const folderRaw = formData.get('folder');
-    const folder =
+    const folder: UploadFolder =
       folderRaw === 'logos'
         ? 'logos'
+        : folderRaw === 'references'
+        ? 'references'
         : folderRaw === 'products'
         ? 'products'
         : 'materials';
@@ -43,22 +49,33 @@ export async function POST(req: NextRequest) {
     }
 
     const maxBytes = folder === 'products' ? MAX_PRODUCT_BYTES : MAX_CUSTOMER_BYTES;
-    if (file.size === 0 || file.size > maxBytes) {
-      return NextResponse.json(
-        {
-          error: `File size must be between 1 byte and ${
-            maxBytes / (1024 * 1024)
-          } MB.`,
-        },
-        { status: 400 }
-      );
+    const metaCheck = validateUploadMetadata(
+      file.name,
+      file.type,
+      file.size,
+      maxBytes
+    );
+    if (!metaCheck.ok) {
+      return NextResponse.json({ error: metaCheck.error }, { status: 400 });
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const verifiedMime = detectImageMimeType(buffer);
     if (!verifiedMime) {
       return NextResponse.json(
-        { error: 'Only valid JPG, PNG, and WEBP image files are allowed.' },
+        {
+          error:
+            'File content does not match a valid JPG, PNG, or WEBP image signature.',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (verifiedMime !== metaCheck.mime) {
+      return NextResponse.json(
+        {
+          error: `File content (${verifiedMime}) does not match extension (${metaCheck.ext}).`,
+        },
         { status: 400 }
       );
     }

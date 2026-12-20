@@ -64,6 +64,8 @@ export interface CustomCreationRequest {
   };
   uploadedImagePaths: string[];
   uploadedImages: UploadedImageItem[];
+  referenceImagePaths?: string[];
+  referenceImages?: UploadedImageItem[];
   customer: {
     fullName: string;
     email: string;

@@ -89,6 +89,11 @@ export async function POST(req: NextRequest) {
           .filter(isSafeStoragePath)
           .slice(0, 6)
       : [];
+    const referenceImagePaths = Array.isArray(body.referenceImagePaths)
+      ? body.referenceImagePaths
+          .filter(isSafeStoragePath)
+          .slice(0, 4)
+      : [];
     const logoPath = isSafeStoragePath(body.customization?.logoPath)
       ? body.customization.logoPath
       : undefined;
@@ -116,6 +121,7 @@ export async function POST(req: NextRequest) {
         ),
       },
       uploadedImagePaths,
+      referenceImagePaths,
       uploadedImages: Array.isArray(body.uploadedImages)
         ? body.uploadedImages.slice(0, 6)
         : [],
