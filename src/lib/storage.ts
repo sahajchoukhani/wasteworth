@@ -220,7 +220,8 @@ export async function uploadPrivateFile(
   buffer: Buffer,
   originalName: string,
   mimeType: AllowedImageMime,
-  folder: 'materials' | 'logos' | 'references'
+  folder: 'materials' | 'logos' | 'references',
+  uploadSessionHash?: string | null
 ): Promise<{ storagePath: string }> {
   const uniqueName = `${folder}/${Date.now()}-${Math.random()
     .toString(36)
@@ -236,16 +237,23 @@ export async function uploadPrivateFile(
       });
     if (error) throw new Error(`Supabase private upload failed: ${error.message}`);
 
-    // Track in public.uploaded_assets (non-fatal if migration 002 not yet applied)
-    const { error: assetErr } = await sb.from('uploaded_assets').insert({
+    const insertRow: Record<string, unknown> = {
       bucket_id: PRIVATE_BUCKET,
       storage_path: uniqueName,
       original_name: originalName.slice(0, 200),
       mime_type: mimeType,
       size_bytes: buffer.length,
       folder,
-    });
-    if (assetErr) {
+    };
+    if (uploadSessionHash) {
+      insertRow.upload_session_hash = uploadSessionHash;
+    }
+
+    const { error: assetErr } = await sb.from('uploaded_assets').insert(insertRow);
+    if (assetErr && assetErr.message.includes('upload_session_hash')) {
+      delete insertRow.upload_session_hash;
+      await sb.from('uploaded_assets').insert(insertRow);
+    } else if (assetErr) {
       console.warn('[storage] uploaded_assets insert skipped:', assetErr.message);
     }
 
@@ -307,7 +315,8 @@ export async function createSignedUploadSlot(
   originalName: string,
   mimeType: AllowedImageMime,
   sizeBytes: number,
-  folder: UploadFolder
+  folder: UploadFolder,
+  uploadSessionHash?: string | null
 ): Promise<{
   bucket: string;
   storagePath: string;
@@ -332,15 +341,23 @@ export async function createSignedUploadSlot(
     throw new Error(`Could not create signed upload URL: ${error?.message || 'unknown'}`);
   }
 
-  const { error: assetErr } = await sb.from('uploaded_assets').insert({
+  const insertRow: Record<string, unknown> = {
     bucket_id: bucket,
     storage_path: storagePath,
     original_name: originalName.slice(0, 200),
     mime_type: mimeType,
     size_bytes: sizeBytes,
     folder,
-  });
-  if (assetErr) {
+  };
+  if (uploadSessionHash && folder !== 'products') {
+    insertRow.upload_session_hash = uploadSessionHash;
+  }
+
+  const { error: assetErr } = await sb.from('uploaded_assets').insert(insertRow);
+  if (assetErr && assetErr.message.includes('upload_session_hash')) {
+    delete insertRow.upload_session_hash;
+    await sb.from('uploaded_assets').insert(insertRow);
+  } else if (assetErr) {
     console.warn('[storage] uploaded_assets pending insert skipped:', assetErr.message);
   }
 
@@ -419,22 +436,35 @@ export class AssetOwnershipError extends Error {
 
 async function assertClaimablePrivateAssets(
   sb: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
-  rawPaths: string[]
+  rawPaths: string[],
+  callerSessionHash?: string | null
 ): Promise<string[]> {
   const uniquePaths = Array.from(new Set(rawPaths.filter(isSafeStoragePath)));
   if (uniquePaths.length === 0) return [];
 
-  const { data: rows, error } = await sb
+  let rows: Array<Record<string, unknown>> | null = null;
+  const primary = await sb
     .from('uploaded_assets')
-    .select('storage_path, bucket_id, folder, request_id, decor_enquiry_id')
+    .select('storage_path, bucket_id, folder, request_id, decor_enquiry_id, upload_session_hash')
     .in('storage_path', uniquePaths);
 
-  if (error) {
-    throw new Error(`Could not verify uploaded assets: ${error.message}`);
+  if (primary.error && primary.error.message.includes('upload_session_hash')) {
+    const fallback = await sb
+      .from('uploaded_assets')
+      .select('storage_path, bucket_id, folder, request_id, decor_enquiry_id')
+      .in('storage_path', uniquePaths);
+    if (fallback.error) {
+      throw new Error(`Could not verify uploaded assets: ${fallback.error.message}`);
+    }
+    rows = (fallback.data || []) as Array<Record<string, unknown>>;
+  } else if (primary.error) {
+    throw new Error(`Could not verify uploaded assets: ${primary.error.message}`);
+  } else {
+    rows = (primary.data || []) as Array<Record<string, unknown>>;
   }
 
   const byPath = new Map(
-    (rows || []).map((r) => [String(r.storage_path), r])
+    rows.map((r) => [String(r.storage_path), r])
   );
 
   for (const p of uniquePaths) {
@@ -457,9 +487,45 @@ async function assertClaimablePrivateAssets(
         409
       );
     }
+    const storedSessionHash = row.upload_session_hash
+      ? String(row.upload_session_hash)
+      : null;
+    if (storedSessionHash) {
+      if (!callerSessionHash || !safeEqual(callerSessionHash, storedSessionHash)) {
+        throw new AssetOwnershipError(
+          'You do not have permission to attach one or more uploaded files. Please re-upload them in this session.',
+          403
+        );
+      }
+    }
   }
 
   return uniquePaths;
+}
+
+async function cleanupUnreferencedCustomerIfCreated(
+  sb: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  customerId: string | null,
+  wasCreated: boolean
+): Promise<void> {
+  if (!wasCreated || !customerId) return;
+  try {
+    const [reqCnt, decCnt] = await Promise.all([
+      sb
+        .from('customization_requests')
+        .select('id', { count: 'exact', head: true })
+        .eq('customer_id', customerId),
+      sb
+        .from('decor_enquiries')
+        .select('id', { count: 'exact', head: true })
+        .eq('customer_id', customerId),
+    ]);
+    if ((reqCnt.count ?? 0) === 0 && (decCnt.count ?? 0) === 0) {
+      await sb.from('customers').delete().eq('id', customerId);
+    }
+  } catch {
+    // Non-fatal cleanup safety
+  }
 }
 
 export async function cleanupAbandonedUploads(
@@ -601,9 +667,9 @@ async function upsertCustomer(
   city: string,
   address: string,
   preferredContact: 'WhatsApp' | 'Email' | 'Phone'
-): Promise<string | null> {
+): Promise<{ id: string | null; created: boolean }> {
   const sb = getSupabaseAdmin();
-  if (!sb) return null;
+  if (!sb) return { id: null, created: false };
 
   const normalizedEmail = email.trim().toLowerCase();
   const { data: existing } = await sb
@@ -623,7 +689,7 @@ async function upsertCustomer(
         preferred_contact: preferredContact,
       })
       .eq('id', existing.id);
-    return existing.id as string;
+    return { id: existing.id as string, created: false };
   }
 
   const { data: inserted, error } = await sb
@@ -641,9 +707,9 @@ async function upsertCustomer(
 
   if (error) {
     console.warn('[storage] customer upsert skipped:', error.message);
-    return null;
+    return { id: null, created: false };
   }
-  return inserted?.id ?? null;
+  return { id: inserted?.id ?? null, created: Boolean(inserted?.id) };
 }
 
 /* ===========================
@@ -661,7 +727,8 @@ export async function saveCustomRequest(
     | 'adminNotes'
     | 'estimatedPrice'
     | 'finalQuotedPrice'
-  >
+  >,
+  uploadSessionHash?: string | null
 ): Promise<CustomCreationRequest> {
   const referenceNumber = generateReferenceNumber('WW');
   const sb = getSupabaseAdmin();
@@ -704,14 +771,18 @@ export async function saveCustomRequest(
       }
     }
 
-    // Verify all referenced private assets BEFORE upserting customer so rejected requests leave zero DB traces
-    const pathsToLink = await assertClaimablePrivateAssets(sb, [
-      ...safePaths,
-      ...safeRefPaths,
-      ...(safeLogoPath ? [safeLogoPath] : []),
-    ]);
+    // Verify all referenced private assets (including session ownership) BEFORE upserting customer
+    const pathsToLink = await assertClaimablePrivateAssets(
+      sb,
+      [
+        ...safePaths,
+        ...safeRefPaths,
+        ...(safeLogoPath ? [safeLogoPath] : []),
+      ],
+      uploadSessionHash
+    );
 
-    const customerId = await upsertCustomer(
+    const customerRec = await upsertCustomer(
       payload.customer.fullName,
       payload.customer.email,
       payload.customer.phone,
@@ -719,6 +790,7 @@ export async function saveCustomRequest(
       payload.customer.deliveryAddress,
       payload.customer.preferredContact
     );
+    const customerId = customerRec.id;
 
     const { data, error } = await sb
       .from('customization_requests')
@@ -769,6 +841,11 @@ export async function saveCustomRequest(
           .update({ request_id: null })
           .eq('request_id', data.id);
         await sb.from('customization_requests').delete().eq('id', data.id);
+        await cleanupUnreferencedCustomerIfCreated(
+          sb,
+          customerId,
+          customerRec.created
+        );
         if (linkErr) {
           throw new Error(`Failed to attach uploaded files: ${linkErr.message}`);
         }
@@ -1147,7 +1224,8 @@ export async function saveDecorEnquiry(
   payload: Omit<
     DecorEnquiry,
     'id' | 'referenceNumber' | 'createdAt' | 'updatedAt' | 'status' | 'adminNotes'
-  >
+  > & { trackingTokenHash?: string },
+  uploadSessionHash?: string | null
 ): Promise<DecorEnquiry> {
   const referenceNumber = generateReferenceNumber('WWF');
   const sb = getSupabaseAdmin();
@@ -1157,12 +1235,12 @@ export async function saveDecorEnquiry(
       ? payload.logoPath
       : null;
 
-    // Verify asset claimability BEFORE upserting customer so rejected enquiries leave zero DB traces
+    // Verify asset claimability (including session ownership) BEFORE upserting customer
     if (safeLogoPath) {
-      await assertClaimablePrivateAssets(sb, [safeLogoPath]);
+      await assertClaimablePrivateAssets(sb, [safeLogoPath], uploadSessionHash);
     }
 
-    const customerId = await upsertCustomer(
+    const customerRec = await upsertCustomer(
       payload.contactName,
       payload.email,
       payload.phone,
@@ -1170,6 +1248,7 @@ export async function saveDecorEnquiry(
       '',
       'Email'
     );
+    const customerId = customerRec.id;
 
     const { data, error } = await sb
       .from('decor_enquiries')
@@ -1207,6 +1286,11 @@ export async function saveDecorEnquiry(
 
       if (linkErr || (linkedRows?.length ?? 0) !== 1) {
         await sb.from('decor_enquiries').delete().eq('id', data.id);
+        await cleanupUnreferencedCustomerIfCreated(
+          sb,
+          customerId,
+          customerRec.created
+        );
         if (linkErr) {
           throw new Error(`Failed to attach logo upload: ${linkErr.message}`);
         }

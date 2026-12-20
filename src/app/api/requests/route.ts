@@ -9,6 +9,7 @@ import {
   saveCustomRequest,
 } from '@/lib/storage';
 import { generateTrackingToken, hashTrackingToken } from '@/lib/tracking';
+import { getUploadSessionHash } from '@/lib/uploadSession';
 import { isSafeStoragePath } from '@/lib/validation';
 
 export async function GET() {
@@ -143,7 +144,7 @@ export async function POST(req: NextRequest) {
         deliveryAddress,
         preferredContact,
       },
-    });
+    }, getUploadSessionHash(req));
 
     return NextResponse.json(
       {

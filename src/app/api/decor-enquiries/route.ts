@@ -9,6 +9,7 @@ import {
   saveDecorEnquiry,
 } from '@/lib/storage';
 import { isSafeStoragePath } from '@/lib/validation';
+import { getUploadSessionHash } from '@/lib/uploadSession';
 
 export async function GET() {
   const authed = await isAdminAuthenticated();
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest) {
       email,
       phone,
       city: sanitizeText(body.city, 80),
-    });
+    }, getUploadSessionHash(req));
 
     return NextResponse.json(
       {

@@ -3,6 +3,10 @@ import { isAdminAuthenticated } from '@/lib/adminAuth';
 import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { createSignedUploadSlot } from '@/lib/storage';
+import {
+  attachUploadSessionCookie,
+  ensureUploadSession,
+} from '@/lib/uploadSession';
 import { UploadFolder, validateUploadMetadata } from '@/lib/validation';
 
 const MAX_CUSTOMER_BYTES = 4 * 1024 * 1024;
@@ -55,20 +59,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
 
+    const { sessionHash, rawToSet } =
+      folder === 'products'
+        ? { sessionHash: null, rawToSet: null }
+        : ensureUploadSession(req);
+
     const slot = await createSignedUploadSlot(
       body.fileName || `upload${validation.ext}`,
       validation.mime,
       Number(body.sizeBytes),
-      folder
+      folder,
+      sessionHash
     );
 
-    return NextResponse.json(
+    const res = NextResponse.json(
       {
         success: true,
         ...slot,
       },
       { status: 201 }
     );
+    attachUploadSessionCookie(res, rawToSet);
+    return res;
   } catch (err) {
     if (err instanceof SupabaseConfigError) {
       console.error('[api/uploads/sign] config error:', err.message);

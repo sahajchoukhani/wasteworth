@@ -4,6 +4,10 @@ import { SupabaseConfigError } from '@/lib/env';
 import { checkRateLimit } from '@/lib/rateLimit';
 import { uploadPrivateFile, uploadProductImage } from '@/lib/storage';
 import {
+  attachUploadSessionCookie,
+  ensureUploadSession,
+} from '@/lib/uploadSession';
+import {
   detectImageMimeType,
   UploadFolder,
   validateUploadMetadata,
@@ -99,14 +103,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const { sessionHash, rawToSet } = ensureUploadSession(req);
     const { storagePath } = await uploadPrivateFile(
       buffer,
       file.name,
       verifiedMime,
-      folder
+      folder,
+      sessionHash
     );
 
-    return NextResponse.json(
+    const res = NextResponse.json(
       {
         success: true,
         bucket: 'customer-uploads',
@@ -116,6 +122,8 @@ export async function POST(req: NextRequest) {
       },
       { status: 201 }
     );
+    attachUploadSessionCookie(res, rawToSet);
+    return res;
   } catch (err) {
     if (err instanceof SupabaseConfigError) {
       console.error('[api/uploads] configuration error:', err.message);
