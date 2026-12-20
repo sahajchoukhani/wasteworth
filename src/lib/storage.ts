@@ -185,6 +185,7 @@ export async function updateProduct(
     if (updates.customizationAvailable !== undefined)
       patch.customization_available = updates.customizationAvailable;
     if (updates.isActive !== undefined) patch.is_active = updates.isActive;
+    if (updates.displayOrder !== undefined) patch.display_order = updates.displayOrder;
 
     const { data, error } = await sb
       .from('products')
@@ -834,6 +835,7 @@ export async function listCustomRequestsWithSignedUrls(): Promise<
       updatedAt: row.updated_at,
       status: row.status as RequestStatus,
       adminNotes: row.admin_notes || '',
+      customerUpdateNote: row.customer_update_note || '',
       estimatedPrice: row.estimated_price ?? null,
       finalQuotedPrice: row.final_quoted_price ?? null,
       materials: row.material_types || [],
@@ -910,6 +912,19 @@ export async function trackCustomerOrder(
   personalText: string;
   estimatedPrice: number | null;
   finalQuotedPrice: number | null;
+  customerUpdateNote: string;
+  quotation: {
+    basePriceInr: number;
+    customizationFeeInr: number;
+    materialFeeInr: number;
+    discountInr: number;
+    shippingFeeInr: number;
+    finalTotalInr: number;
+    currency: 'INR';
+    validUntil: string | null;
+    customerNotes: string;
+    updatedAt: string;
+  } | null;
   assetCount: number;
   createdAt: string;
   updatedAt: string;
@@ -921,6 +936,7 @@ export async function trackCustomerOrder(
   const sb = getSupabaseAdmin();
 
   let row: {
+    id?: string;
     reference_number: string;
     tracking_token_hash?: string | null;
     status: RequestStatus;
@@ -933,6 +949,7 @@ export async function trackCustomerOrder(
     personalization_text: string;
     estimated_price: number | null;
     final_quoted_price: number | null;
+    customer_update_note?: string | null;
     uploaded_image_paths: string[];
     reference_image_paths?: string[];
     logo_path?: string | null;
@@ -941,15 +958,29 @@ export async function trackCustomerOrder(
   } | null = null;
 
   if (sb) {
-    const { data, error } = await sb
+    const primary = await sb
       .from('customization_requests')
       .select(
-        'reference_number, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
+        'id, reference_number, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, customer_update_note, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
       )
       .eq('reference_number', normalizedRef)
       .maybeSingle();
-    if (error) throw new Error(error.message);
-    row = data as typeof row;
+
+    if (primary.error && primary.error.message.includes('customer_update_note')) {
+      const fallback = await sb
+        .from('customization_requests')
+        .select(
+          'id, reference_number, tracking_token_hash, status, product_category, material_types, colour_preference, design_style, pattern, size, personalization_text, estimated_price, final_quoted_price, uploaded_image_paths, reference_image_paths, logo_path, created_at, updated_at'
+        )
+        .eq('reference_number', normalizedRef)
+        .maybeSingle();
+      if (fallback.error) throw new Error(fallback.error.message);
+      row = fallback.data as typeof row;
+    } else if (primary.error) {
+      throw new Error(primary.error.message);
+    } else {
+      row = primary.data as typeof row;
+    }
   } else {
     const local = readLocalDevStore().requests.find(
       (r) => r.referenceNumber.toUpperCase() === normalizedRef
@@ -992,6 +1023,45 @@ export async function trackCustomerOrder(
     (row.reference_image_paths?.length || 0) +
     (row.logo_path ? 1 : 0);
 
+  let quotation: {
+    basePriceInr: number;
+    customizationFeeInr: number;
+    materialFeeInr: number;
+    discountInr: number;
+    shippingFeeInr: number;
+    finalTotalInr: number;
+    currency: 'INR';
+    validUntil: string | null;
+    customerNotes: string;
+    updatedAt: string;
+  } | null = null;
+
+  if (sb && row.id) {
+    const qRes = await sb
+      .from('quotations')
+      .select(
+        'base_price_paise, customization_fee_paise, material_fee_paise, discount_paise, shipping_fee_paise, final_total_paise, valid_until, customer_notes, updated_at'
+      )
+      .eq('request_id', row.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!qRes.error && qRes.data) {
+      quotation = {
+        basePriceInr: Number(qRes.data.base_price_paise || 0) / 100,
+        customizationFeeInr: Number(qRes.data.customization_fee_paise || 0) / 100,
+        materialFeeInr: Number(qRes.data.material_fee_paise || 0) / 100,
+        discountInr: Number(qRes.data.discount_paise || 0) / 100,
+        shippingFeeInr: Number(qRes.data.shipping_fee_paise || 0) / 100,
+        finalTotalInr: Number(qRes.data.final_total_paise || 0) / 100,
+        currency: 'INR',
+        validUntil: qRes.data.valid_until ? String(qRes.data.valid_until) : null,
+        customerNotes: String(qRes.data.customer_notes || ''),
+        updatedAt: String(qRes.data.updated_at),
+      };
+    }
+  }
+
   return {
     referenceNumber: row.reference_number,
     status: row.status,
@@ -1005,6 +1075,8 @@ export async function trackCustomerOrder(
     personalText: row.personalization_text || '',
     estimatedPrice: row.estimated_price ?? null,
     finalQuotedPrice: row.final_quoted_price ?? null,
+    customerUpdateNote: String(row.customer_update_note || ''),
+    quotation,
     assetCount,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1016,6 +1088,7 @@ export async function updateCustomRequest(
   updates: {
     status?: RequestStatus;
     adminNotes?: string;
+    customerUpdateNote?: string;
     estimatedPrice?: number | null;
     finalQuotedPrice?: number | null;
   }
@@ -1026,6 +1099,8 @@ export async function updateCustomRequest(
     if (updates.status) patch.status = updates.status;
     if (typeof updates.adminNotes === 'string')
       patch.admin_notes = updates.adminNotes;
+    if (typeof updates.customerUpdateNote === 'string')
+      patch.customer_update_note = updates.customerUpdateNote;
     if (updates.estimatedPrice !== undefined)
       patch.estimated_price = updates.estimatedPrice;
     if (updates.finalQuotedPrice !== undefined)
@@ -1188,6 +1263,10 @@ export async function listDecorEnquiriesWithSignedUrls(): Promise<
       updatedAt: row.updated_at,
       status: row.status as RequestStatus,
       adminNotes: row.admin_notes || '',
+      customerUpdateNote: row.customer_update_note || '',
+      eventType: row.event_type || '',
+      eventDate: row.event_date ? String(row.event_date) : null,
+      eventLocation: row.event_location || '',
       organizationName: row.organization_name,
       productType: row.product_type,
       approximateQuantity: row.quantity,
@@ -1217,7 +1296,14 @@ export async function listDecorEnquiriesWithSignedUrls(): Promise<
 
 export async function updateDecorEnquiry(
   id: string,
-  updates: { status?: RequestStatus; adminNotes?: string }
+  updates: {
+    status?: RequestStatus;
+    adminNotes?: string;
+    customerUpdateNote?: string;
+    eventType?: string;
+    eventDate?: string | null;
+    eventLocation?: string;
+  }
 ): Promise<DecorEnquiry | null> {
   const sb = getSupabaseAdmin();
   if (sb) {
@@ -1225,6 +1311,13 @@ export async function updateDecorEnquiry(
     if (updates.status) patch.status = updates.status;
     if (typeof updates.adminNotes === 'string')
       patch.admin_notes = updates.adminNotes;
+    if (typeof updates.customerUpdateNote === 'string')
+      patch.customer_update_note = updates.customerUpdateNote;
+    if (typeof updates.eventType === 'string')
+      patch.event_type = updates.eventType;
+    if (updates.eventDate !== undefined) patch.event_date = updates.eventDate;
+    if (typeof updates.eventLocation === 'string')
+      patch.event_location = updates.eventLocation;
 
     const { data, error } = await sb
       .from('decor_enquiries')

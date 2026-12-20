@@ -26,6 +26,19 @@ interface TrackedOrder {
   personalText: string;
   estimatedPrice: number | null;
   finalQuotedPrice: number | null;
+  customerUpdateNote?: string;
+  quotation?: {
+    basePriceInr: number;
+    customizationFeeInr: number;
+    materialFeeInr: number;
+    discountInr: number;
+    shippingFeeInr: number;
+    finalTotalInr: number;
+    currency: 'INR';
+    validUntil: string | null;
+    customerNotes: string;
+    updatedAt: string;
+  } | null;
   assetCount: number;
   createdAt: string;
   updatedAt: string;
@@ -211,11 +224,13 @@ function TrackOrderContent() {
               </span>
             </div>
 
-            {order.status === 'REJECTED' ? (
-              <div className="border border-red-700/30 bg-red-50 p-4 text-sm text-red-900">
-                This request could not be accepted as submitted. Please reach
-                out to <strong>studio@wasteworth.in</strong> if you would like
-                to explore alternative materials.
+            {order.status === 'REJECTED' || order.status === 'CANCELLED' ? (
+              <div className="border border-red-700/25 bg-red-50/70 p-4 text-sm text-red-900">
+                {order.status === 'CANCELLED'
+                  ? 'This request has been cancelled. Reach out to '
+                  : 'Unfortunately, this submission could not proceed to production. Reach out to '}
+                <strong>studio@wasteworth.in</strong> if you would like to
+                reopen or submit a new creation request.
               </div>
             ) : (
               <ol className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
@@ -243,6 +258,66 @@ function TrackOrderContent() {
                   );
                 })}
               </ol>
+            )}
+
+            {order.customerUpdateNote && (
+              <div className="border border-teal-deep/20 bg-ivory p-4 text-sm text-teal-abyss">
+                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-gold-dark mb-1">
+                  Studio Update
+                </p>
+                <p className="leading-relaxed">{order.customerUpdateNote}</p>
+              </div>
+            )}
+
+            {order.quotation && (
+              <div className="border border-gold/40 bg-ivory p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gold/25 pb-2">
+                  <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-gold-dark">
+                    Itemized Studio Quotation (INR)
+                  </p>
+                  {order.quotation.validUntil && (
+                    <span className="font-mono text-[10px] text-slate">
+                      Valid until {order.quotation.validUntil}
+                    </span>
+                  )}
+                </div>
+                <dl className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+                  <div>
+                    <dt className="text-slate">Base Product</dt>
+                    <dd className="font-medium mt-0.5">₹{order.quotation.basePriceInr.toFixed(2)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate">Customization</dt>
+                    <dd className="font-medium mt-0.5">₹{order.quotation.customizationFeeInr.toFixed(2)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate">Material &amp; Extra</dt>
+                    <dd className="font-medium mt-0.5">₹{order.quotation.materialFeeInr.toFixed(2)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate">Shipping</dt>
+                    <dd className="font-medium mt-0.5">₹{order.quotation.shippingFeeInr.toFixed(2)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate">Discount</dt>
+                    <dd className="font-medium mt-0.5">-₹{order.quotation.discountInr.toFixed(2)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-gold-dark font-semibold">Final Quoted Total</dt>
+                    <dd className="font-serif text-xl text-teal-abyss">
+                      ₹{order.quotation.finalTotalInr.toFixed(2)}
+                    </dd>
+                  </div>
+                </dl>
+                {order.quotation.customerNotes && (
+                  <p className="text-xs text-slate border-t border-gold/20 pt-2">
+                    {order.quotation.customerNotes}
+                  </p>
+                )}
+                <p className="text-[11px] text-slate/80">
+                  This is a quotation only — no online payment has been charged.
+                </p>
+              </div>
             )}
 
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm border-t border-gold/25 pt-5">

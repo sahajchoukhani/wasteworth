@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { getAuthenticatedAdminIdentity } from '@/lib/adminAuth';
+import { recordAdminAuditLog } from '@/lib/adminAudit';
 import { SupabaseConfigError } from '@/lib/env';
 import { sanitizeText } from '@/lib/rateLimit';
 import { updateProduct } from '@/lib/storage';
@@ -8,8 +9,8 @@ export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authed = await isAdminAuthenticated();
-  if (!authed) {
+  const admin = await getAuthenticatedAdminIdentity();
+  if (!admin) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -31,12 +32,30 @@ export async function PATCH(
       ...(body.image !== undefined
         ? { image: sanitizeText(body.image, 400) }
         : {}),
+      ...(typeof body.displayOrder === 'number' && Number.isFinite(body.displayOrder)
+        ? { displayOrder: Math.max(0, Math.round(body.displayOrder)) }
+        : {}),
       ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
     });
 
     if (!updated) {
       return NextResponse.json({ error: 'Product not found' }, { status: 404 });
     }
+
+    await recordAdminAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action:
+        typeof body.isActive === 'boolean'
+          ? body.isActive
+            ? 'product.activated'
+            : 'product.deactivated'
+          : 'product.updated',
+      entityType: 'product',
+      entityId: updated.id,
+      entityRef: updated.slug,
+      metadata: { category: updated.category, isActive: updated.isActive },
+    });
 
     return NextResponse.json({ product: updated });
   } catch (err) {

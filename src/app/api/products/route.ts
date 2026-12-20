@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isAdminAuthenticated } from '@/lib/adminAuth';
+import { getAuthenticatedAdminIdentity, isAdminAuthenticated } from '@/lib/adminAuth';
+import { recordAdminAuditLog } from '@/lib/adminAudit';
 import { SupabaseConfigError } from '@/lib/env';
 import { sanitizeText } from '@/lib/rateLimit';
 import { createProduct, getBackendMode, listProducts } from '@/lib/storage';
@@ -40,8 +41,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const authed = await isAdminAuthenticated();
-  if (!authed) {
+  const admin = await getAuthenticatedAdminIdentity();
+  if (!admin) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -91,6 +92,16 @@ export async function POST(req: NextRequest) {
       isConceptRender: Boolean(body.isConceptRender),
       isActive: body.isActive !== false,
       displayOrder: Number(body.displayOrder) || 10,
+    });
+
+    await recordAdminAuditLog({
+      actorUserId: admin.userId,
+      actorEmail: admin.email,
+      action: 'product.created',
+      entityType: 'product',
+      entityId: product.id,
+      entityRef: product.slug,
+      metadata: { category: product.category, isActive: product.isActive },
     });
 
     return NextResponse.json({ product }, { status: 201 });
