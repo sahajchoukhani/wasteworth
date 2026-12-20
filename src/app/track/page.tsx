@@ -28,6 +28,9 @@ interface TrackedOrder {
   finalQuotedPrice: number | null;
   customerUpdateNote?: string;
   quotation?: {
+    id: string;
+    version: number;
+    status: string;
     basePriceInr: number;
     customizationFeeInr: number;
     materialFeeInr: number;
@@ -63,6 +66,45 @@ function TrackOrderContent() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [order, setOrder] = useState<TrackedOrder | null>(null);
+  const [declineFeedback, setDeclineFeedback] = useState('');
+  const [decisionBusy, setDecisionBusy] = useState(false);
+  const [decisionMsg, setDecisionMsg] = useState<string | null>(null);
+  const [decisionErr, setDecisionErr] = useState<string | null>(null);
+
+  const submitDecision = async (decision: 'ACCEPTED' | 'DECLINED') => {
+    if (!order?.quotation) return;
+    setDecisionBusy(true);
+    setDecisionMsg(null);
+    setDecisionErr(null);
+    try {
+      const res = await fetch('/api/track/decision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referenceNumber: order.referenceNumber,
+          trackingToken: trackingToken.trim().toUpperCase(),
+          quotationId: order.quotation.id,
+          version: order.quotation.version,
+          decision,
+          feedback: decision === 'DECLINED' ? declineFeedback.trim() : '',
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Could not record decision.');
+      setDecisionMsg(
+        decision === 'ACCEPTED'
+          ? 'Quotation accepted — no online payment has been charged. Our studio will contact you with next steps.'
+          : 'Quotation declined — our studio will review your feedback and follow up.'
+      );
+      await performLookup(order.referenceNumber, trackingToken);
+    } catch (err) {
+      setDecisionErr(
+        err instanceof Error ? err.message : 'Unable to submit decision.'
+      );
+    } finally {
+      setDecisionBusy(false);
+    }
+  };
 
   const performLookup = useCallback(async (refVal: string, tokenVal: string) => {
     setErrorMsg(null);
@@ -317,6 +359,50 @@ function TrackOrderContent() {
                 <p className="text-[11px] text-slate/80">
                   This is a quotation only — no online payment has been charged.
                 </p>
+                {decisionMsg && (
+                  <div className="border border-emerald-700/30 bg-emerald-50 p-3 text-xs text-emerald-900">
+                    {decisionMsg}
+                  </div>
+                )}
+                {decisionErr && (
+                  <div className="border border-red-700/30 bg-red-50 p-3 text-xs text-red-900">
+                    {decisionErr}
+                  </div>
+                )}
+                {order.quotation.status === 'ACTIVE' && (
+                  <div className="border-t border-gold/25 pt-4 space-y-3">
+                    <textarea
+                      rows={2}
+                      value={declineFeedback}
+                      onChange={(e) => setDeclineFeedback(e.target.value)}
+                      placeholder="Optional feedback if declining (e.g., budget or timing)..."
+                      className="w-full border border-teal-deep/20 bg-cream px-3 py-2 text-xs focus:outline-none focus:border-teal-deep"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={decisionBusy}
+                        onClick={() => void submitDecision('ACCEPTED')}
+                        className="px-4 py-2 bg-teal-deep text-ivory font-mono text-[10px] uppercase tracking-[0.18em] hover:bg-gold hover:text-teal-abyss disabled:opacity-60"
+                      >
+                        {decisionBusy ? 'Saving...' : 'Accept Quotation'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={decisionBusy}
+                        onClick={() => void submitDecision('DECLINED')}
+                        className="px-4 py-2 border border-teal-deep/30 text-teal-deep font-mono text-[10px] uppercase tracking-[0.18em] hover:border-red-700 hover:text-red-900 disabled:opacity-60"
+                      >
+                        Decline Quotation
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {order.quotation.status !== 'ACTIVE' && (
+                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-gold-dark">
+                    Quotation Status: {order.quotation.status} (v{order.quotation.version})
+                  </p>
+                )}
               </div>
             )}
 
