@@ -88,7 +88,10 @@ function TrackOrderContent() {
     const refParam = params.get('ref');
     const tokParam = params.get('token');
     if (refParam && tokParam) {
-      void performLookup(refParam, tokParam, '');
+      const id = setTimeout(() => {
+        void performLookup(refParam, tokParam, '');
+      }, 0);
+      return () => clearTimeout(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

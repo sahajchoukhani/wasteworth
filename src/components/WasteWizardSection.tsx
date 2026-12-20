@@ -218,59 +218,65 @@ export function WasteWizardSection({ preselected }: WasteWizardSectionProps) {
 
   // Hydrate ONLY non-sensitive design draft from localStorage
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-      if (raw) {
-        const d = JSON.parse(raw);
-        if (Array.isArray(d.materials)) setMaterials(d.materials);
-        if (typeof d.customMaterial === 'string') setCustomMaterial(d.customMaterial);
-        if (typeof d.productType === 'string') setProductType(d.productType);
-        if (typeof d.colourPreference === 'string') setColourPreference(d.colourPreference);
-        if (typeof d.colourHex === 'string') setColourHex(d.colourHex);
-        if (typeof d.designStyle === 'string') setDesignStyle(d.designStyle);
-        if (typeof d.pattern === 'string') setPattern(d.pattern);
-        if (typeof d.size === 'string') setSize(d.size);
-        if (typeof d.conditionalDetail === 'string') setConditionalDetail(d.conditionalDetail);
-        if (typeof d.personalText === 'string') setPersonalText(d.personalText);
-        if (typeof d.specialInstructions === 'string') setSpecialInstructions(d.specialInstructions);
-        if (typeof d.idempotencyKey === 'string' && d.idempotencyKey) {
-          setIdempotencyKey(d.idempotencyKey);
+    const id = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+        if (raw) {
+          const d = JSON.parse(raw);
+          if (Array.isArray(d.materials)) setMaterials(d.materials);
+          if (typeof d.customMaterial === 'string') setCustomMaterial(d.customMaterial);
+          if (typeof d.productType === 'string') setProductType(d.productType);
+          if (typeof d.colourPreference === 'string') setColourPreference(d.colourPreference);
+          if (typeof d.colourHex === 'string') setColourHex(d.colourHex);
+          if (typeof d.designStyle === 'string') setDesignStyle(d.designStyle);
+          if (typeof d.pattern === 'string') setPattern(d.pattern);
+          if (typeof d.size === 'string') setSize(d.size);
+          if (typeof d.conditionalDetail === 'string') setConditionalDetail(d.conditionalDetail);
+          if (typeof d.personalText === 'string') setPersonalText(d.personalText);
+          if (typeof d.specialInstructions === 'string') setSpecialInstructions(d.specialInstructions);
+          if (typeof d.idempotencyKey === 'string' && d.idempotencyKey) {
+            setIdempotencyKey(d.idempotencyKey);
+          } else {
+            setIdempotencyKey(createDraftId());
+          }
         } else {
           setIdempotencyKey(createDraftId());
         }
-      } else {
+      } catch {
         setIdempotencyKey(createDraftId());
       }
-    } catch {
-      setIdempotencyKey(createDraftId());
-    }
+    }, 0);
+    return () => clearTimeout(id);
   }, []);
 
   // Auto-save ONLY non-sensitive design choices (zero PII, zero private files)
   useEffect(() => {
     if (submittedRef || !idempotencyKey) return;
-    try {
-      const draft = {
-        materials,
-        customMaterial,
-        productType,
-        colourPreference,
-        colourHex,
-        designStyle,
-        pattern,
-        size,
-        conditionalDetail,
-        personalText,
-        specialInstructions,
-        idempotencyKey,
-      };
-      localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
-      setDraftSavedAt(
-        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
+    const id = setTimeout(() => {
+      try {
+        const draft = {
+          materials,
+          customMaterial,
+          productType,
+          colourPreference,
+          colourHex,
+          designStyle,
+          pattern,
+          size,
+          conditionalDetail,
+          personalText,
+          specialInstructions,
+          idempotencyKey,
+        };
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+        setDraftSavedAt(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 150);
+    return () => clearTimeout(id);
   }, [
     submittedRef,
     idempotencyKey,
