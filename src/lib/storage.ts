@@ -991,6 +991,9 @@ export async function trackCustomerOrder(
   finalQuotedPrice: number | null;
   customerUpdateNote: string;
   quotation: {
+    id: string;
+    version: number;
+    status: string;
     basePriceInr: number;
     customizationFeeInr: number;
     materialFeeInr: number;
@@ -1101,6 +1104,9 @@ export async function trackCustomerOrder(
     (row.logo_path ? 1 : 0);
 
   let quotation: {
+    id: string;
+    version: number;
+    status: string;
     basePriceInr: number;
     customizationFeeInr: number;
     materialFeeInr: number;
@@ -1117,7 +1123,7 @@ export async function trackCustomerOrder(
     const qRes = await sb
       .from('quotations')
       .select(
-        'base_price_paise, customization_fee_paise, material_fee_paise, discount_paise, shipping_fee_paise, final_total_paise, valid_until, customer_notes, updated_at'
+        'id, version, status, base_price_paise, customization_fee_paise, material_fee_paise, discount_paise, shipping_fee_paise, final_total_paise, valid_until, customer_notes, updated_at'
       )
       .eq('request_id', row.id)
       .order('created_at', { ascending: false })
@@ -1125,6 +1131,9 @@ export async function trackCustomerOrder(
       .maybeSingle();
     if (!qRes.error && qRes.data) {
       quotation = {
+        id: String(qRes.data.id),
+        version: Number(qRes.data.version || 1),
+        status: String(qRes.data.status || 'ACTIVE'),
         basePriceInr: Number(qRes.data.base_price_paise || 0) / 100,
         customizationFeeInr: Number(qRes.data.customization_fee_paise || 0) / 100,
         materialFeeInr: Number(qRes.data.material_fee_paise || 0) / 100,
