@@ -24,10 +24,21 @@ export interface ProductItem {
 export type RequestStatus =
   | 'NEW'
   | 'UNDER_REVIEW'
+  | 'QUOTED'
   | 'ACCEPTED'
   | 'REJECTED'
   | 'IN_PRODUCTION'
   | 'COMPLETED';
+
+export const ORDER_STATUS_LABELS: Record<RequestStatus, string> = {
+  NEW: 'Submitted',
+  UNDER_REVIEW: 'Under Review',
+  QUOTED: 'Quoted',
+  ACCEPTED: 'Accepted',
+  REJECTED: 'Rejected',
+  IN_PRODUCTION: 'In Production',
+  COMPLETED: 'Completed',
+};
 
 export interface UploadedImageItem {
   id: string;
@@ -47,6 +58,8 @@ export interface CustomCreationRequest {
   adminNotes: string;
   estimatedPrice: number | null;
   finalQuotedPrice: number | null;
+  trackingTokenHash?: string;
+  idempotencyKey?: string;
   materials: string[];
   customMaterial: string;
   productType: string;
