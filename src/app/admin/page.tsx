@@ -26,6 +26,10 @@ import {
   FileUploadZone,
   ManagedUploadItem,
 } from '@/components/FileUploadZone';
+import { OverviewPanel } from '@/components/admin/OverviewPanel';
+import { QuotationsPanel } from '@/components/admin/QuotationsPanel';
+import { AuditLogPanel } from '@/components/admin/AuditLogPanel';
+import { QuotationModal } from '@/components/admin/QuotationModal';
 
 const STATUS_OPTIONS: RequestStatus[] = [
   'NEW',
@@ -33,6 +37,7 @@ const STATUS_OPTIONS: RequestStatus[] = [
   'QUOTED',
   'ACCEPTED',
   'REJECTED',
+  'CANCELLED',
   'IN_PRODUCTION',
   'COMPLETED',
 ];
@@ -76,7 +81,15 @@ export default function AdminDashboardPage() {
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<'requests' | 'decor' | 'products'>('requests');
+  const [tab, setTab] = useState<
+    'overview' | 'requests' | 'quotations' | 'decor' | 'products' | 'audit'
+  >('overview');
+  const [quoteTarget, setQuoteTarget] = useState<{
+    kind: 'request' | 'decor_enquiry';
+    id: string;
+    referenceNumber: string;
+    label: string;
+  } | null>(null);
   const [searchRef, setSearchRef] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
@@ -532,6 +545,17 @@ export default function AdminDashboardPage() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => setTab('overview')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'overview'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Overview
+            </button>
+            <button
+              type="button"
               onClick={() => setTab('requests')}
               className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
                 tab === 'requests'
@@ -540,6 +564,17 @@ export default function AdminDashboardPage() {
               }`}
             >
               Customizations ({requests.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('quotations')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'quotations'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Quotations
             </button>
             <button
               type="button"
@@ -562,6 +597,17 @@ export default function AdminDashboardPage() {
               }`}
             >
               Products ({products.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('audit')}
+              className={`px-4 py-2.5 border text-xs uppercase tracking-[0.18em] ${
+                tab === 'audit'
+                  ? 'bg-teal-deep text-ivory border-teal-deep'
+                  : 'bg-cream text-teal-deep border-gold/35'
+              }`}
+            >
+              Audit Log
             </button>
           </div>
 
@@ -626,7 +672,13 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* PRODUCT MANAGEMENT TAB */}
-        {tab === 'products' ? (
+        {tab === 'overview' ? (
+          <OverviewPanel onJumpTab={(t) => setTab(t)} />
+        ) : tab === 'quotations' ? (
+          <QuotationsPanel />
+        ) : tab === 'audit' ? (
+          <AuditLogPanel />
+        ) : tab === 'products' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 space-y-3">
               {products.map((prod) => (
@@ -1023,7 +1075,7 @@ export default function AdminDashboardPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         onClick={handleSaveUpdate}
@@ -1032,6 +1084,20 @@ export default function AdminDashboardPage() {
                       >
                         <Save className="w-3.5 h-3.5" />
                         {saving ? 'Saving...' : 'Save Studio Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuoteTarget({
+                            kind: 'request',
+                            id: activeRequest.id,
+                            referenceNumber: activeRequest.referenceNumber,
+                            label: activeRequest.customer.fullName,
+                          })
+                        }
+                        className="inline-flex items-center gap-2 border border-gold bg-gold/15 text-teal-abyss px-5 py-2.5 text-xs uppercase tracking-[0.18em] hover:bg-gold"
+                      >
+                        Prepare Quotation
                       </button>
                       {saveMessage && (
                         <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800">
@@ -1133,7 +1199,7 @@ export default function AdminDashboardPage() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-4">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         onClick={handleSaveUpdate}
@@ -1142,6 +1208,20 @@ export default function AdminDashboardPage() {
                       >
                         <Save className="w-3.5 h-3.5" />
                         {saving ? 'Saving...' : 'Save Studio Update'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuoteTarget({
+                            kind: 'decor_enquiry',
+                            id: activeDecor.id,
+                            referenceNumber: activeDecor.referenceNumber,
+                            label: activeDecor.organizationName,
+                          })
+                        }
+                        className="inline-flex items-center gap-2 border border-gold bg-gold/15 text-teal-abyss px-5 py-2.5 text-xs uppercase tracking-[0.18em] hover:bg-gold"
+                      >
+                        Prepare Quotation
                       </button>
                       {saveMessage && (
                         <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800">
@@ -1163,6 +1243,17 @@ export default function AdminDashboardPage() {
           </div>
         )}
       </main>
+
+      {quoteTarget && (
+        <QuotationModal
+          target={quoteTarget}
+          onClose={() => setQuoteTarget(null)}
+          onSaved={() => {
+            setSaveMessage('Quotation saved and logged.');
+            void fetchData();
+          }}
+        />
+      )}
     </div>
   );
 }
