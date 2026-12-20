@@ -41,7 +41,13 @@ export function verifyPasscodeToken(token: string, passcode: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export async function isAdminAuthenticated(): Promise<boolean> {
+export interface AdminIdentity {
+  userId: string | null;
+  email: string;
+  method: 'supabase' | 'passcode';
+}
+
+export async function getAuthenticatedAdminIdentity(): Promise<AdminIdentity | null> {
   try {
     const cookieStore = await cookies();
 
@@ -66,11 +72,17 @@ export async function isAdminAuthenticated(): Promise<boolean> {
         if (adminDb) {
           const { data: adminRow } = await adminDb
             .from('admin_users')
-            .select('user_id')
+            .select('user_id, email')
             .eq('user_id', data.user.id)
             .eq('role', 'admin')
             .maybeSingle();
-          if (adminRow) return true;
+          if (adminRow) {
+            return {
+              userId: data.user.id,
+              email: String(adminRow.email || data.user.email || 'admin'),
+              method: 'supabase',
+            };
+          }
         }
       }
     }
@@ -78,9 +90,21 @@ export async function isAdminAuthenticated(): Promise<boolean> {
     // 2. Secondary (only when ADMIN_PASSCODE is explicitly set or local dev opt-in)
     const passcode = getConfiguredPasscode();
     const token = cookieStore.get(ADMIN_COOKIE_NAME)?.value;
-    if (!passcode || !token) return false;
-    return verifyPasscodeToken(token, passcode);
+    if (!passcode || !token) return null;
+    if (verifyPasscodeToken(token, passcode)) {
+      return {
+        userId: null,
+        email: 'studio-passcode@local',
+        method: 'passcode',
+      };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function isAdminAuthenticated(): Promise<boolean> {
+  const identity = await getAuthenticatedAdminIdentity();
+  return identity !== null;
 }

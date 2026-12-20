@@ -52,6 +52,7 @@ function StatusBadge({ status }: { status: RequestStatus }) {
     QUOTED: 'bg-amber-900/15 text-amber-900 border-amber-700/40',
     ACCEPTED: 'bg-emerald-900/15 text-emerald-900 border-emerald-700/40',
     REJECTED: 'bg-red-900/10 text-red-900 border-red-700/30',
+    CANCELLED: 'bg-stone-200 text-stone-700 border-stone-400',
     IN_PRODUCTION: 'bg-teal-mid/20 text-teal-deep border-teal-mid',
     COMPLETED: 'bg-teal-abyss text-gold-light border-gold',
   };
